@@ -56,6 +56,14 @@ def _cost_pct(vals):
 
 from workflow.answers import *
 
+# VIZ：运行时可观测（默认关闭；CERES_VIZ=1 才写事件，且任何异常都被吞掉）
+try:
+    from viz import emitter as _viz
+    if _viz.enabled():
+        _viz.reset()
+except Exception:  # noqa: BLE001
+    _viz = None
+
 from workflow.structure import *
 
 from memory.store import *
@@ -123,6 +131,12 @@ def main():
         """
         steps = {x["sid"]: x for x in r["steps"]}
         order_sids = [x["sid"] for x in r["steps"]]
+        if _viz is not None and _viz.enabled():
+            try:
+                _viz.request(str(r.get("tid") or r.get("qid")),
+                             [(x["sid"], x.get("kind"), x.get("deps") or []) for x in r["steps"]])
+            except Exception:
+                pass
         outs, done = {}, set()
         _hits_local = [0]   # 本请求的命中计数（局部，避免并发污染）      # 本请求开始时的命中计数（用于逐请求复用率）
 
@@ -268,6 +282,11 @@ def main():
 
             def do(sid):
                 sp = steps[sid]
+                if _viz is not None and _viz.enabled():
+                    try:
+                        _viz.step_start(str(r.get("tid") or r.get("qid")), sid, sp.get("kind"))
+                    except Exception:
+                        pass
                 # 聚合步骤：用确定性投票代替一次 LLM 调用（可复现、无损）
                 # 记录子答案一致性（供分析 DyFlow 是否需要"裁决"步骤）
                 if sp.get("kind") in ("vote", "combine") and len(sp["deps"]) >= 2:
@@ -517,6 +536,13 @@ def main():
                 _lts_note_service(_dt)     # P6：记录实测耗时，供 LTS 估值
                 with lock:
                     _meta_by_sid[sid] = _meta or {}
+                if _viz is not None and _viz.enabled():
+                    try:
+                        _viz.dispatch(str(r.get("tid") or r.get("qid")), sid,
+                                      (_meta or {}).get("url"),
+                                      _dt or 0, (_meta or {}).get("completion_tokens") or 0)
+                    except Exception:
+                        pass
                 if _pkey is not None and txt:
                     _MAXV = int(os.environ.get("CERES_PLAN_VERSIONS", "4"))
                     _lst = _PLAN_CACHE.get(_pkey)
@@ -603,6 +629,12 @@ def main():
                         with lock:
                             _LAS_STAT["exit"] += 1
                             _LAS_STAT["skip"] += _rem_pair
+                        if _viz is not None and _viz.enabled():
+                            try:
+                                _viz.las_exit(str(r.get("tid") or r.get("qid")), _sid0,
+                                              [x for x in order_sids if x not in done and x != _sid0])
+                            except Exception:
+                                pass
                         break
                     # gate 未通过 => 补跑兄弟，保持原语义
                     for _x in ready[1:]:
@@ -647,6 +679,12 @@ def main():
             final = _las_final
         pred = extract_answer(final) if task_type_or(r) == "gsm8k" else final
         if not warm:
+            if _viz is not None and _viz.enabled():
+                try:
+                    _viz.request_end(str(r.get("tid") or r.get("qid")), calls, dt,
+                                     int(_hits_local[0]), pred, True, _meta_by_sid)
+                except Exception:
+                    pass
             with lock:
                 # url 必须真的记录，否则实验跑完无法分析派发（DualMap）
                 # 一个多步请求可能被派到多个引擎 -> 记成逗号分隔的序列

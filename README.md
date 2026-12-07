@@ -134,6 +134,33 @@ env BASE=8210 N=4 SKIP_ENGINE_START=1 BAL_EXTERNAL=1 BAL_PORT=8280 \
 
 ---
 
+## 运行时可视化
+
+系统内置一个可选的运行时视图：执行过程中把每个请求的 DAG、每步的缓存命中、
+LAS 提前退出、以及实际派发到的引擎写成事件流（JSONL），浏览器端实时渲染。
+
+```
+┌ 服务端（实验机）                       ┌ 浏览器（本机）
+│ workflow/engine.py ──viz/emitter.py──▶ │ http://127.0.0.1:8899
+│        事件流 /tmp/ceres_viz.ndjson     │   · DAG 逐节点着色
+│                                        │   · 命中 / 跳过 / 引擎标签
+└ 本机运行 viz/server.py ──────SSH轮询───┘   · 逐引擎派发分布
+```
+
+启用方式（默认关闭，不影响实验）：
+
+```bash
+# 1) 实验时加 CERES_VIZ=1
+CERES_VIZ=1 CERES_VIZ_FILE=/tmp/ceres_viz.ndjson ... bash Kairos/serving/run_trace.sh
+
+# 2) 在本地启动视图服务（需要能 SSH 到实验机）
+python viz/server.py
+# 3) 浏览器打开 http://127.0.0.1:8899
+```
+
+事件类型：`req_start`（DAG 结构）、`step_start`、`dispatch`（引擎 + 耗时）、
+`las_exit`（跳过哪些步骤）、`req_end`（总耗时 / 调用数 / 命中数）。
+
 ## 主要配置项
 
 | 变量 | 默认 | 作用 |
