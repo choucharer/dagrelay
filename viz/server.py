@@ -2,7 +2,7 @@
 """本地可视化服务：通过 SSH 轮询远端事件文件，把页面与事件提供给浏览器。
 
 用法（Windows 本地）：
-    python work/viz_server.py
+    python viz/server.py
 然后浏览器打开 http://127.0.0.1:8899（页面来自同目录 flow.html）
 
 远端事件文件由 viz/emitter.py 追加写：默认 /tmp/ceres_viz.ndjson
@@ -18,13 +18,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paramiko
 
-HOST = "210.40.56.100"
-PORT = 2213
-USER = "mfpir"
-REMOTE = "/tmp/ceres_viz.ndjson"
-LOCAL_PORT = 8899
+# 全部连接参数都由环境变量提供，仓库里不出现真实主机、端口、账号或密码：
+#   CERES_VIZ_HOST   实验机地址
+#   CERES_VIZ_PORT   SSH 端口
+#   CERES_VIZ_USER   登录用户名
+#   CERES_VIZ_PW     登录密码（或用页面里的 SSH key）
+#   CERES_VIZ_REMOTE 远端事件文件（默认 /tmp/ceres_viz.ndjson）
+HOST = os.environ.get("CERES_VIZ_HOST", "")
+PORT = int(os.environ.get("CERES_VIZ_PORT", "22"))
+USER = os.environ.get("CERES_VIZ_USER", "")
+REMOTE = os.environ.get("CERES_VIZ_REMOTE", "/tmp/ceres_viz.ndjson")
+LOCAL_PORT = int(os.environ.get("CERES_VIZ_LOCAL_PORT", "8899"))
 
-PW = os.environ.get("NEWCLUSTER_PW", "qwer1234")
+PW = os.environ.get("CERES_VIZ_PW", "")
 
 _ssh = {"cli": None, "sftp": None, "lock": threading.Lock()}
 _cache = {"mtime": None, "size": -1, "events": []}
@@ -348,6 +354,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if not HOST or not USER:
+        print("请先设置环境变量：CERES_VIZ_HOST / CERES_VIZ_PORT / CERES_VIZ_USER / CERES_VIZ_PW")
+        return
     srv = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), Handler)
     print("可视化服务已启动: http://127.0.0.1:%d" % LOCAL_PORT)
     print("远端事件文件: %s:%s" % (HOST, REMOTE))
