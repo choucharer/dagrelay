@@ -1,2 +1,0 @@
-{"qid":"t1","question":"Q1","answer":"1","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"Solve the problem: 1+1","reuse_key":"k:same","deps":[]}]}
-{"qid":"t2","question":"Q2","answer":"2","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"Solve the problem: 2+2","reuse_key":"k:same","deps":[]}]}
