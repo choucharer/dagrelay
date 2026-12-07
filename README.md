@@ -153,7 +153,9 @@ LAS 提前退出、以及实际派发到的引擎写成事件流（JSONL），�
 # 1) 实验时加 CERES_VIZ=1
 CERES_VIZ=1 CERES_VIZ_FILE=/tmp/ceres_viz.ndjson ... bash Kairos/serving/run_trace.sh
 
-# 2) 在本地启动视图服务（需要能 SSH 到实验机）
+# 2) 在本地启动视图服务（连接参数全部由环境变量提供）
+export CERES_VIZ_HOST=<实验机地址> CERES_VIZ_PORT=<SSH 端口>
+export CERES_VIZ_USER=<用户名> CERES_VIZ_PW=<密码>
 python viz/server.py
 # 3) 浏览器打开 http://127.0.0.1:8899
 ```
