@@ -1,0 +1,314 @@
+# -*- coding: utf-8 -*-
+"""本地可视化服务：通过 SSH 轮询远端事件文件，把页面与事件提供给浏览器。
+
+用法（Windows 本地）：
+    python work/viz_server.py
+然后浏览器打开 http://127.0.0.1:8899
+
+远端事件文件由 viz/emitter.py 追加写：默认 /tmp/ceres_viz.ndjson
+前提：实验进程带 CERES_VIZ=1 启动。
+"""
+import json
+import os
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import paramiko
+
+HOST = "210.40.56.100"
+PORT = 2213
+USER = "mfpir"
+REMOTE = "/tmp/ceres_viz.ndjson"
+LOCAL_PORT = 8899
+
+PW = os.environ.get("NEWCLUSTER_PW", "qwer1234")
+
+_ssh = {"cli": None, "sftp": None, "lock": threading.Lock()}
+_cache = {"mtime": None, "size": -1, "events": []}
+
+
+def _connect():
+    with _ssh["lock"]:
+        if _ssh["cli"] is not None:
+            try:
+                _ssh["sftp"].stat(REMOTE)
+                return
+            except Exception:
+                pass
+        cli = paramiko.SSHClient()
+        cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        cli.connect(HOST, port=PORT, username=USER, password=PW, timeout=20,
+                    allow_agent=False, look_for_keys=False)
+        _ssh["cli"] = cli
+        _ssh["sftp"] = cli.open_sftp()
+
+
+def fetch_events():
+    """读远端事件文件；文件没变就复用缓存。"""
+    try:
+        _connect()
+        st = _ssh["sftp"].stat(REMOTE)
+        sig = (st.st_mtime, st.st_size)
+        if sig == _cache["mtime"]:
+            return _cache["events"]
+        with _ssh["sftp"].open(REMOTE, "r") as fh:
+            raw = fh.read().decode("utf-8", "replace")
+        events = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        _cache["mtime"] = sig
+        _cache["events"] = events
+        return events
+    except Exception as exc:  # noqa: BLE001
+        return [{"seq": 0, "kind": "error", "msg": "remote unavailable: %s" % exc}]
+
+
+HTML = r"""<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>DAGRelay 运行时视图</title>
+<style>
+:root{--bg:#0f1419;--panel:#171d25;--line:#2a333f;--fg:#e6edf3;--dim:#8b98a5;
+      --blue:#3b82f6;--green:#22c55e;--orange:#f59e0b;--gray:#475569;--red:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,Menlo,Consolas,monospace}
+header{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;gap:22px;align-items:center}
+header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.5px}
+.stat{color:var(--dim)}
+.stat b{color:var(--fg);font-size:15px}
+main{display:grid;grid-template-columns:1fr 380px;height:calc(100vh - 52px)}
+#cards{overflow:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+#side{border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#engines{padding:10px 12px;border-bottom:1px solid var(--line)}
+#log{overflow:auto;padding:8px 12px;flex:1;font-size:11.5px;color:var(--dim)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.card .head{display:flex;justify-content:space-between;margin-bottom:4px}
+.card .qid{color:var(--fg);font-weight:600}
+.card .meta{color:var(--dim);font-size:11.5px}
+.badge{display:inline-block;padding:1px 6px;border-radius:999px;font-size:11px;margin-left:6px}
+.b-hit{background:rgba(34,197,94,.18);color:#4ade80}
+.b-cut{background:rgba(245,158,11,.18);color:#fbbf24}
+.b-run{background:rgba(59,130,246,.18);color:#93c5fd}
+.node text{font-size:10px;fill:var(--fg);dominant-baseline:middle}
+.node rect{rx:4;ry:4}
+.eng{display:flex;justify-content:space-between;padding:2px 0}
+.bar{height:6px;border-radius:3px;background:#243040;flex:1;margin:0 8px;align-self:center}
+.bar i{display:block;height:100%;border-radius:3px}
+</style>
+</head>
+<body>
+<header>
+  <h1>DAGRelay 运行时视图</h1>
+  <div class="stat">请求 <b id="s-req">0</b></div>
+  <div class="stat">L1 命中 <b id="s-hit">0</b></div>
+  <div class="stat">命中率 <b id="s-rate">-</b></div>
+  <div class="stat">LAS 提前退出 <b id="s-cut">0</b></div>
+  <div class="stat">派发次数 <b id="s-disp">0</b></div>
+  <div class="stat" id="s-status">连接中…</div>
+</header>
+<main>
+  <div id="cards"></div>
+  <div id="side">
+    <div id="engines"></div>
+    <div id="log"></div>
+  </div>
+</main>
+<script>
+const ENGC = {"8210":"#3b82f6","8211":"#22c55e","8212":"#f59e0b","8213":"#a855f7"};
+const reqs = new Map();   // qid -> state
+let since = 0, nReq = 0, nHit = 0, nCut = 0, nDisp = 0, nTotal = 0;
+const engCount = {};
+
+function layersOf(steps){
+  const by = {}; steps.forEach(s => by[s.sid] = s);
+  const lv = {};
+  function L(sid, guard){
+    if (lv[sid] !== undefined) return lv[sid];
+    if (guard.has(sid)) return 0;
+    guard.add(sid);
+    const s = by[sid] || {deps:[]};
+    const ds = (s.deps||[]).filter(d => by[d]);
+    lv[sid] = ds.length ? 1 + Math.max(...ds.map(d => L(d, new Set(guard)))) : 0;
+    return lv[sid];
+  }
+  steps.forEach(s => L(s.sid, new Set()));
+  const n = Math.max(0, ...Object.values(lv)) + 1;
+  const out = Array.from({length:n}, () => []);
+  steps.forEach(s => out[lv[s.sid] || 0].push(s.sid));
+  return out;
+}
+
+function drawCard(qid){
+  const st = reqs.get(qid);
+  const W = 620, NODE_W = 104, NODE_H = 26, GAP_X = 40, GAP_Y = 12;
+  const layers = st.layers;
+  const height = 16 + layers.length * (NODE_H + GAP_Y);
+  let svg = `<svg width="100%" viewBox="0 0 ${W} ${height}" preserveAspectRatio="xMinYMin meet">`;
+  const pos = {};
+  layers.forEach((ids, li) => {
+    ids.forEach((sid, i) => {
+      const x = 8 + li * (NODE_W + GAP_X);
+      const y = 8 + i * (NODE_H + GAP_Y);
+      pos[sid] = {x, y};
+    });
+  });
+  // 连线
+  st.steps.forEach(s => (s.deps||[]).forEach(d => {
+    if (!pos[d] || !pos[s.sid]) return;
+    const a = pos[d], b = pos[s.sid];
+    const x1 = a.x + NODE_W, y1 = a.y + NODE_H/2, x2 = b.x, y2 = b.y + NODE_H/2;
+    const mid = (x1 + x2)/2;
+    svg += `<path d="M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}" fill="none" stroke="#2f3a48" stroke-width="1.2"/>`;
+  }));
+  // 节点
+  st.steps.forEach(s => {
+    const p = pos[s.sid] || {x:8,y:8};
+    const n = st.nodes[s.sid] || {};
+    let fill = "#1f2733", stroke = "#39424f", label = s.sid, sub = "";
+    if (n.state === "hit"){ fill = "rgba(34,197,94,.22)"; stroke = "#22c55e"; sub = "L1 命中"; }
+    else if (n.state === "run"){ fill = "rgba(59,130,246,.20)"; stroke = "#3b82f6"; sub = "运行中"; }
+    else if (n.state === "done"){ const e = n.engine||"?"; stroke = ENGC[e]||"#f59e0b";
+      fill = "rgba(245,158,11,.13)"; sub = "引擎 " + e; }
+    else if (n.state === "skip"){ fill = "rgba(148,163,184,.10)"; stroke = "#64748b";
+      label = s.sid + "（跳过）"; }
+    svg += `<g class="node"><rect x="${p.x}" y="${p.y}" width="${NODE_W}" height="${NODE_H}"
+             fill="${fill}" stroke="${stroke}" stroke-width="1.3"/>
+             <text x="${p.x+8}" y="${p.y+9}">${label}</text>
+             <text x="${p.x+8}" y="${p.y+20}" opacity="0.75">${sub}${n.ms?(" "+n.ms+"ms"):""}</text></g>`;
+  });
+  svg += "</svg>";
+  const badges = [];
+  if (st.cut) badges.push(`<span class="badge b-cut">LAS 提前退出（跳过 ${st.cut} 步）</span>`);
+  if (st.hit) badges.push(`<span class="badge b-hit">L1 命中 ${st.hit}</span>`);
+  if (!st.done && !st.cut) badges.push(`<span class="badge b-run">执行中</span>`);
+  const meta = st.done
+    ? `耗时 ${st.duration}s · 模型调用 ${st.calls} · ${st.pred||""}`
+    : `已发出 ${st.dispatched} 次调用`;
+  return `<div class="card"><div class="head"><span class="qid">${qid} ${badges.join("")}</span>
+          <span class="meta">${meta}</span></div>${svg}</div>`;
+}
+
+function render(){
+  const cards = document.getElementById("cards");
+  const qids = Array.from(reqs.keys()).slice(-12).reverse();
+  cards.innerHTML = qids.map(drawCard).join("") || "<div class='meta'>等待请求…</div>";
+  document.getElementById("s-req").textContent = nReq;
+  document.getElementById("s-hit").textContent = nHit;
+  document.getElementById("s-rate").textContent = nTotal ? (100*nHit/nTotal).toFixed(1) + "%" : "-";
+  document.getElementById("s-cut").textContent = nCut;
+  document.getElementById("s-disp").textContent = nDisp;
+  const max = Math.max(1, ...Object.values(engCount));
+  document.getElementById("engines").innerHTML = "<div class='meta' style='margin-bottom:6px'>逐引擎派发分布</div>" +
+    Object.keys(ENGC).map(e => {
+      const c = engCount[e]||0;
+      return `<div class="eng"><span style="color:${ENGC[e]}">:${e}</span>
+        <div class="bar"><i style="width:${100*c/max}%;background:${ENGC[e]}"></i></div>
+        <span>${c}</span></div>`;
+    }).join("");
+}
+
+function handle(ev){
+  const qid = ev.qid;
+  if (ev.kind === "req_start"){
+    reqs.set(qid, {steps: ev.steps, layers: layersOf(ev.steps), nodes: {},
+                   dispatched: 0, hit: 0, cut: 0, done: false});
+  } else if (ev.kind === "step_start"){
+    const st = reqs.get(qid); if (!st) return;
+    st.nodes[ev.sid] = Object.assign(st.nodes[ev.sid]||{}, {state:"run"});
+  } else if (ev.kind === "dispatch"){
+    const st = reqs.get(qid); if (!st) return;
+    st.dispatched++;
+    nDisp++;
+    engCount[ev.engine] = (engCount[ev.engine]||0) + 1;
+    st.nodes[ev.sid] = Object.assign(st.nodes[ev.sid]||{}, {state:"done",
+       engine: ev.engine, ms: Math.round((ev.dt||0)*1000)});
+  } else if (ev.kind === "las_exit"){
+    const st = reqs.get(qid); if (!st) return;
+    st.cut = (ev.skipped||[]).length;
+    nCut++;
+    (ev.skipped||[]).forEach(s => { st.nodes[s] = {state:"skip"}; });
+  } else if (ev.kind === "req_end"){
+    const st = reqs.get(qid); if (!st) return;
+    st.done = true; st.duration = ev.duration; st.calls = ev.calls;
+    st.pred = ev.pred;
+    st.hit = ev.hit || 0;
+    nReq++; nTotal += 1; nHit += (ev.hit||0) > 0 ? 1 : 0;
+    Object.entries(ev.steps||{}).forEach(([sid, info]) => {
+      const cur = st.nodes[sid] || {};
+      if (cur.state !== "done" && cur.state !== "skip"){
+        st.nodes[sid] = {state: (info.url ? "done" : "hit"),
+                         engine: info.url, ms: cur.ms};
+      }
+    });
+  }
+}
+
+async function tick(){
+  try{
+    const r = await fetch(`/events?since=${since}&t=${Date.now()}`);
+    const data = await r.json();
+    document.getElementById("s-status").textContent = "已连接 · " + new Date().toLocaleTimeString();
+    (data.events||[]).forEach(ev => { if (ev.seq > since){ since = ev.seq; if (ev.kind!=="error") handle(ev); }});
+    render();
+  }catch(e){
+    document.getElementById("s-status").textContent = "断线，重试中…";
+  }
+}
+setInterval(tick, 700); tick();
+</script>
+</body>
+</html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/events":
+            qs = urllib.parse.parse_qs(parsed.query)
+            try:
+                since = int(qs.get("since", ["0"])[0])
+            except ValueError:
+                since = 0
+            events = fetch_events()
+            body = json.dumps({"events": [e for e in events if e.get("seq", 0) > since]},
+                              ensure_ascii=False).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
+        elif parsed.path in ("/", "/index.html"):
+            body = HTML.encode("utf-8")
+            ctype = "text/html; charset=utf-8"
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def main():
+    srv = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), Handler)
+    print("可视化服务已启动: http://127.0.0.1:%d" % LOCAL_PORT)
+    print("远端事件文件: %s:%s" % (HOST, REMOTE))
+    print("（实验需带 CERES_VIZ=1 启动）")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
