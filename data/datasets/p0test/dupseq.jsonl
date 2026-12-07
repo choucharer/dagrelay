@@ -1,2 +1,0 @@
-{"qid":"D1","question":"What is 13*7?","answer":"91","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"ddup sequential probe","reuse_key":"k:dupid","deps":[]}]}
-{"qid":"D1","question":"What is 13*7?","answer":"91","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"ddup sequential probe","reuse_key":"k:dupid","deps":[]}]}

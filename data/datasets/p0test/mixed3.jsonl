@@ -1,3 +1,0 @@
-{"qid":"m1","question":"Q1","answer":"55","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"probe one","deps":[]}]}
-{"qid":"m2","question":"Q2","answer":"55","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"probe two","deps":[]}]}
-{"qid":"m3","question":"Q3","answer":"55","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"probe three","deps":[]}]}
