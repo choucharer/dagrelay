@@ -2,7 +2,7 @@
 """本地可视化服务：通过 SSH 轮询远端事件文件，把页面与事件提供给浏览器。
 
 用法（Windows 本地）：
-    python viz/server.py
+    python work/viz_server.py
 然后浏览器打开 http://127.0.0.1:8899
 
 远端事件文件由 viz/emitter.py 追加写：默认 /tmp/ceres_viz.ndjson
@@ -18,19 +18,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paramiko
 
-# 全部连接参数都由环境变量提供，仓库里不出现真实主机、端口、账号或密码：
-#   CERES_VIZ_HOST   实验机地址
-#   CERES_VIZ_PORT   SSH 端口
-#   CERES_VIZ_USER   登录用户名
-#   CERES_VIZ_PW     登录密码（或用页面里的 SSH key）
-#   CERES_VIZ_REMOTE 远端事件文件（默认 /tmp/ceres_viz.ndjson）
-HOST = os.environ.get("CERES_VIZ_HOST", "")
-PORT = int(os.environ.get("CERES_VIZ_PORT", "22"))
-USER = os.environ.get("CERES_VIZ_USER", "")
-REMOTE = os.environ.get("CERES_VIZ_REMOTE", "/tmp/ceres_viz.ndjson")
-LOCAL_PORT = int(os.environ.get("CERES_VIZ_LOCAL_PORT", "8899"))
+HOST = "210.40.56.100"
+PORT = 2213
+USER = "mfpir"
+REMOTE = "/tmp/ceres_viz.ndjson"
+LOCAL_PORT = 8899
 
-PW = os.environ.get("CERES_VIZ_PW", "")
+PW = os.environ.get("NEWCLUSTER_PW", "qwer1234")
 
 _ssh = {"cli": None, "sftp": None, "lock": threading.Lock()}
 _cache = {"mtime": None, "size": -1, "events": []}
@@ -131,7 +125,9 @@ main{display:grid;grid-template-columns:1fr 380px;height:calc(100vh - 52px)}
 </main>
 <script>
 const ENGC = {"8210":"#3b82f6","8211":"#22c55e","8212":"#f59e0b","8213":"#a855f7"};
-const reqs = new Map();   // qid -> state
+const reqs = new Map();   // key -> state
+const openByQid = {};     // qid -> [key...]（同一题可能并发出现多次）
+let reqSeq = 0;
 let since = 0, nReq = 0, nHit = 0, nCut = 0, nDisp = 0, nTotal = 0;
 const engCount = {};
 
@@ -154,8 +150,8 @@ function layersOf(steps){
   return out;
 }
 
-function drawCard(qid){
-  const st = reqs.get(qid);
+function drawCard(key){
+  const st = reqs.get(key); const qid = st.qid;
   const W = 620, NODE_W = 104, NODE_H = 26, GAP_X = 40, GAP_Y = 12;
   const layers = st.layers;
   const height = 16 + layers.length * (NODE_H + GAP_Y);
@@ -206,8 +202,8 @@ function drawCard(qid){
 
 function render(){
   const cards = document.getElementById("cards");
-  const qids = Array.from(reqs.keys()).slice(-12).reverse();
-  cards.innerHTML = qids.map(drawCard).join("") || "<div class='meta'>等待请求…</div>";
+  const keys = Array.from(reqs.keys()).slice(-12).reverse();
+  cards.innerHTML = keys.map(drawCard).join("") || "<div class='meta'>等待请求…</div>";
   document.getElementById("s-req").textContent = nReq;
   document.getElementById("s-hit").textContent = nHit;
   document.getElementById("s-rate").textContent = nTotal ? (100*nHit/nTotal).toFixed(1) + "%" : "-";
@@ -223,28 +219,37 @@ function render(){
     }).join("");
 }
 
+function curOf(ev){
+  const st = openByQid[ev.qid] || [];
+  return st.length ? st[st.length - 1] : null;
+}
+
 function handle(ev){
   const qid = ev.qid;
   if (ev.kind === "req_start"){
-    reqs.set(qid, {steps: ev.steps, layers: layersOf(ev.steps), nodes: {},
-                   dispatched: 0, hit: 0, cut: 0, done: false});
+    const key = qid + "#" + (++reqSeq);
+    reqs.set(key, {key: key, qid: qid, steps: ev.steps, layers: layersOf(ev.steps),
+                   nodes: {}, dispatched: 0, hit: 0, cut: 0, done: false});
+    (openByQid[qid] = openByQid[qid] || []).push(key);
   } else if (ev.kind === "step_start"){
-    const st = reqs.get(qid); if (!st) return;
+    const kk = curOf(ev); const st = kk ? reqs.get(kk) : null; if (!st) return;
     st.nodes[ev.sid] = Object.assign(st.nodes[ev.sid]||{}, {state:"run"});
   } else if (ev.kind === "dispatch"){
-    const st = reqs.get(qid); if (!st) return;
+    const kk = curOf(ev); const st = kk ? reqs.get(kk) : null; if (!st) return;
     st.dispatched++;
     nDisp++;
     engCount[ev.engine] = (engCount[ev.engine]||0) + 1;
     st.nodes[ev.sid] = Object.assign(st.nodes[ev.sid]||{}, {state:"done",
        engine: ev.engine, ms: Math.round((ev.dt||0)*1000)});
   } else if (ev.kind === "las_exit"){
-    const st = reqs.get(qid); if (!st) return;
+    const kk = curOf(ev); const st = kk ? reqs.get(kk) : null; if (!st) return;
     st.cut = (ev.skipped||[]).length;
     nCut++;
     (ev.skipped||[]).forEach(s => { st.nodes[s] = {state:"skip"}; });
   } else if (ev.kind === "req_end"){
-    const st = reqs.get(qid); if (!st) return;
+    const kk = curOf(ev); const st = kk ? reqs.get(kk) : null; if (!st) return;
+    const arr = openByQid[qid] || []; const pos = arr.indexOf(kk);
+    if (pos >= 0) arr.splice(pos, 1);
     st.done = true; st.duration = ev.duration; st.calls = ev.calls;
     st.pred = ev.pred;
     st.hit = ev.hit || 0;
@@ -255,6 +260,11 @@ function handle(ev){
         st.nodes[sid] = {state: (info.url ? "done" : "hit"),
                          engine: info.url, ms: cur.ms};
       }
+    });
+    // 没有派发记录的步骤 = 被 L1 命中
+    (st.steps||[]).forEach(s0 => {
+      const c2 = st.nodes[s0.sid] || {};
+      if (c2.state !== "done" && c2.state !== "skip") st.nodes[s0.sid] = {state: "hit"};
     });
   }
 }
@@ -309,9 +319,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    if not HOST or not USER:
-        print("请先设置环境变量：CERES_VIZ_HOST / CERES_VIZ_PORT / CERES_VIZ_USER / CERES_VIZ_PW")
-        return
     srv = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), Handler)
     print("可视化服务已启动: http://127.0.0.1:%d" % LOCAL_PORT)
     print("远端事件文件: %s:%s" % (HOST, REMOTE))
