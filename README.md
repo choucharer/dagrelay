@@ -13,8 +13,6 @@
 .
 ├── run.sh                  唯一入口（自检 / 起引擎 / 冒烟 / 跑实验）
 ├── env.sh                  环境默认值（路径、端口、并发）
-├── selftest.sh             代码自检（28 项）
-├── protocol_check.py       配置与基线一致性检查
 ├── preflight.py            开跑前预检
 │
 ├── workflow/               DAG 执行
@@ -44,9 +42,7 @@
 │   ├── cache_key.py        结构化缓存键
 │   └── sig.py              签名构造
 │
-├── experiments/            批量实验脚本与出图
 ├── data/                   负载生成器与数据集（数据集不入库）
-├── baseline/               参考实现（冻结）
 └── vendor/preble_src/      上游 Preble（Apache-2.0，不改动）
 ```
 
@@ -75,23 +71,34 @@ trace 到达
    ▼
 workflow.engine  ── 选出依赖已满足的步骤，拼 prompt
    │
-   ├─ 查 L1（答案缓存）── 命中 ──▶ 直接返回，不发请求
+   ├─ L1 答案复用（memory/store.py + workflow/engine.py）
+   │     命中 ──▶ 直接返回答案，请求根本不发给模型
    │
-   └─ 未命中 ──▶ transport.client.ask_direct
-                     │
-                     ▼
-              dispatch.preble_balancer
-                     │  选引擎：前缀覆盖率 + 负载（拥挤时改派）
-                     ▼
+   └─ 未命中
+         │
+         ▼
+   ┌───────────────────────────────────────────────────────────┐
+   │ L2 前缀感知派发（dispatch/preble_balancer.py）             │
+   │                                                           │
+   │   ① 前缀覆盖率：算新 prompt 在各引擎历史里的最长公共前缀    │
+   │   ② 序数判据：领先第二名 ≥32 token 才粘滞到该引擎           │
+   │      （绝对阈值在真实估计下几乎不触发，故只用相对比较）      │
+   │   ③ 排队兜底：目标引擎在飞 ≥8 时改投最闲引擎，并搬账        │
+   │                                                           │
+   │   目的：让请求落到已持有该前缀 KV 的引擎上，省掉重复 prefill │
+   │   （输出仍逐 token 生成，所以 L2 省的是 prefill，不是整条请求）│
+   └───────────────────────────┬───────────────────────────────┘
+                               │
+                               ▼
               runtime.vllm_api_server（shim: 8210..8213）
-                     │
-                     ▼
+                               │
+                               ▼
               vLLM（:9210..9213）→ 生成
-                     │
-                     ▼
+                               │
+                               ▼
               回写 L1 与派发器的前缀历史
-                     │
-                     ▼
+                               │
+                               ▼
               汇总步骤结果；满足条件时可提前交付
 ```
 
@@ -105,8 +112,6 @@ export CERES_MODEL=/path/to/Llama-3-8B-Instruct
 ./run.sh check        # 环境自检（不占 GPU）
 ./run.sh engines      # 起 4 个引擎（顺序启动）
 ./run.sh smoke        # 端到端冒烟：10 请求，期望 calls=23 ctok=1472
-./run.sh selftest     # 代码自检
-./run.sh protocol     # 配置与基线一致性
 ./run.sh stop         # 停引擎与派发器
 ```
 
