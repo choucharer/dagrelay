@@ -18,13 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paramiko
 
-HOST = "210.40.56.100"
-PORT = 2213
-USER = "mfpir"
-REMOTE = "/tmp/ceres_viz.ndjson"
-LOCAL_PORT = 8899
 
-PW = os.environ.get("NEWCLUSTER_PW", "qwer1234")
 
 _ssh = {"cli": None, "sftp": None, "lock": threading.Lock()}
 _cache = {"mtime": None, "size": -1, "events": []}
