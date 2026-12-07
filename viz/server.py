@@ -2,7 +2,7 @@
 """本地可视化服务：通过 SSH 轮询远端事件文件，把页面与事件提供给浏览器。
 
 用法（Windows 本地）：
-    python viz/server.py
+    python work/viz_server.py
 然后浏览器打开 http://127.0.0.1:8899（页面来自同目录 flow.html）
 
 远端事件文件由 viz/emitter.py 追加写：默认 /tmp/ceres_viz.ndjson
@@ -18,19 +18,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paramiko
 
-# 全部连接参数都由环境变量提供，仓库里不出现真实主机、端口、账号或密码：
-#   CERES_VIZ_HOST   实验机地址
-#   CERES_VIZ_PORT   SSH 端口
-#   CERES_VIZ_USER   登录用户名
-#   CERES_VIZ_PW     登录密码（或用页面里的 SSH key）
-#   CERES_VIZ_REMOTE 远端事件文件（默认 /tmp/ceres_viz.ndjson）
-HOST = os.environ.get("CERES_VIZ_HOST", "")
-PORT = int(os.environ.get("CERES_VIZ_PORT", "22"))
-USER = os.environ.get("CERES_VIZ_USER", "")
-REMOTE = os.environ.get("CERES_VIZ_REMOTE", "/tmp/ceres_viz.ndjson")
-LOCAL_PORT = int(os.environ.get("CERES_VIZ_LOCAL_PORT", "8899"))
+HOST = "210.40.56.100"
+PORT = 2213
+USER = "mfpir"
+REMOTE = "/tmp/ceres_viz.ndjson"
+LOCAL_PORT = 8899
 
-PW = os.environ.get("CERES_VIZ_PW", "")
+PW = os.environ.get("NEWCLUSTER_PW", "qwer1234")
 
 _ssh = {"cli": None, "sftp": None, "lock": threading.Lock()}
 _cache = {"mtime": None, "size": -1, "events": []}
@@ -47,7 +41,8 @@ def _load_local_cfg():
     except Exception:  # noqa: BLE001
         return
     for k, env in (("host", "CERES_VIZ_HOST"), ("port", "CERES_VIZ_PORT"),
-                   ("user", "CERES_VIZ_USER"), ("pw", "CERES_VIZ_PW")):
+                   ("user", "CERES_VIZ_USER"), ("pw", "CERES_VIZ_PW"),
+                   ("remote_root", "CERES_REMOTE_ROOT")):
         if d.get(k) is not None and not os.environ.get(env):
             os.environ[env] = str(d[k])
 
@@ -100,6 +95,59 @@ def fetch_events():
         return events
     except Exception as exc:  # noqa: BLE001
         return [{"seq": 0, "kind": "error", "msg": "remote unavailable: %s" % exc}]
+
+
+CONTROL = {"busy": False, "last": "", "mode": ""}
+_REMOTE_ROOT_DEFAULT = "~/ceres_portable"
+
+
+def _remote_root():
+    return os.environ.get("CERES_REMOTE_ROOT", _REMOTE_ROOT_DEFAULT)
+
+
+def remote_run(cmd, timeout=1800):
+    """在实验机上执行命令（独立连接，避免阻塞 /events 轮询）。"""
+    host = os.environ.get("CERES_VIZ_HOST", "")
+    port = int(os.environ.get("CERES_VIZ_PORT", "22"))
+    user = os.environ.get("CERES_VIZ_USER", "")
+    pw = os.environ.get("CERES_VIZ_PW", "")
+    cli = paramiko.SSHClient()
+    cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    cli.connect(host, port=port, username=user, password=pw, timeout=10,
+                banner_timeout=10, auth_timeout=10, allow_agent=False, look_for_keys=False)
+    try:
+        _in, out, err = cli.exec_command(cmd, timeout=timeout)
+        return out.read().decode("utf-8", "replace") + err.read().decode("utf-8", "replace")
+    finally:
+        cli.close()
+
+
+def remote_demo(mode):
+    """后台跑一轮演示；mode=once 时结束后自动释放引擎。"""
+    CONTROL["busy"] = True
+    CONTROL["mode"] = mode
+    CONTROL["last"] = "running"
+    flag = " --release" if mode == "once" else ""
+    try:
+        out = remote_run("cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag))
+        CONTROL["last"] = "done"
+        CONTROL["log"] = out[-4000:]
+    except Exception as exc:  # noqa: BLE001
+        CONTROL["last"] = "error: %s" % exc
+    finally:
+        CONTROL["busy"] = False
+
+
+def remote_status():
+    """探测 4 个引擎是否可服务（用 /health，够用且快）。"""
+    cmd = ("n=0; for p in 8210 8211 8212 8213; do "
+           "c=$(curl -s -o /dev/null -w '%{http_code}' -m 2 http://127.0.0.1:$p/health); "
+           "[ \"$c\" = \"200\" ] && n=$((n+1)); done; echo $n")
+    try:
+        out = remote_run(cmd, timeout=20).strip().splitlines()
+        return int(out[-1]) if out and out[-1].isdigit() else 0
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 HTML = r"""<!doctype html>
@@ -321,6 +369,9 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_POST(self):
+        self.do_GET()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/events":
@@ -332,6 +383,29 @@ class Handler(BaseHTTPRequestHandler):
             events = fetch_events()
             body = json.dumps({"events": [e for e in events if e.get("seq", 0) > since]},
                               ensure_ascii=False).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
+        elif parsed.path == "/api/status":
+            body = json.dumps({"engines": remote_status(), "busy": CONTROL["busy"],
+                               "last": CONTROL["last"]}, ensure_ascii=False).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
+        elif parsed.path == "/api/demo":
+            mode = "once"
+            qs = urllib.parse.parse_qs(parsed.query)
+            if qs.get("mode", ["once"])[0] == "loop":
+                mode = "loop"
+            if CONTROL["busy"]:
+                body = json.dumps({"ok": False, "msg": "已有任务在跑"}, ensure_ascii=False).encode("utf-8")
+            else:
+                threading.Thread(target=remote_demo, args=(mode,), daemon=True).start()
+                body = json.dumps({"ok": True, "mode": mode}, ensure_ascii=False).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
+        elif parsed.path == "/api/stop":
+            try:
+                remote_run("cd %s && bash viz/demo_run.sh --stop" % _remote_root(), timeout=120)
+                msg = "已停止引擎与派发器"
+            except Exception as exc:  # noqa: BLE001
+                msg = "停止失败: %s" % exc
+            body = json.dumps({"ok": True, "msg": msg}, ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path in ("/", "/index.html"):
             flow = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow.html")
@@ -354,9 +428,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    if not HOST or not USER:
-        print("请先设置环境变量：CERES_VIZ_HOST / CERES_VIZ_PORT / CERES_VIZ_USER / CERES_VIZ_PW")
-        return
     srv = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), Handler)
     print("可视化服务已启动: http://127.0.0.1:%d" % LOCAL_PORT)
     print("远端事件文件: %s:%s" % (HOST, REMOTE))

@@ -33,6 +33,10 @@ header h1{font-size:15px;margin:0;letter-spacing:.4px}
 .edge{stroke:#2b3440;stroke-width:1.6;fill:none}
 .edge.hot{stroke:#58a6ff;stroke-width:2.4}
 #tip{position:absolute;right:16px;bottom:8px;color:var(--dim);font-size:11px}
+header button{background:#21262d;color:var(--fg);border:1px solid #30363d;border-radius:6px;
+  padding:4px 10px;font:12px ui-monospace,Menlo,Consolas,monospace;cursor:pointer}
+header button:hover{background:#30363d}
+header button:disabled{opacity:.45;cursor:default}
 </style>
 </head>
 <body>
@@ -45,6 +49,13 @@ header h1{font-size:15px;margin:0;letter-spacing:.4px}
   <span class="k">LAS 退出<b id="n-cut">0</b></span>
   <span class="k">完成<b id="n-end">0</b></span>
   <span class="k" style="margin-left:auto">事件<b id="n-ev">0</b></span>
+  <span class="k">引擎<b id="n-eng">0/4</b></span>
+  <span class="k" id="ctl-state">空闲</span>
+  <span style="display:flex;gap:6px;margin-left:10px">
+    <button id="btn-demo" title="起引擎并跑一轮演示，结束后自动释放引擎">▶ 启动并演示</button>
+    <button id="btn-loop" title="循环跑演示">⟳ 循环</button>
+    <button id="btn-stop" title="停止引擎与派发器，释放 GPU">■ 释放</button>
+  </span>
 </header>
 <div id="main">
   <div id="flow"><div id="tip">上：系统数据流（各环节累计）　下：逐请求 DAG（命中 / 引擎 / 跳过）</div></div>
@@ -311,6 +322,47 @@ async function tick() {
   } catch (e) { /* 断线重试 */ }
 }
 setInterval(tick, 700); tick();
+
+/* ===== 控制条：启动 / 循环 / 释放 ===== */
+const B = {demo: $("btn-demo"), loop: $("btn-loop"), stop: $("btn-stop")};
+const ST = $("ctl-state");
+function setBusy(b, text) {
+  B.demo.disabled = b; B.loop.disabled = b;
+  ST.textContent = text || (b ? "运行中…" : "空闲");
+  ST.style.color = b ? "#fbbf24" : "#8b949e";
+}
+async function call(p) {
+  try { const r = await fetch(p, {method: "POST"}); return await r.json(); }
+  catch (e) { return {ok: false, msg: "请求失败"}; }
+}
+B.demo.addEventListener("click", async () => {
+  setBusy(true, "启动引擎并演示…");
+  const r = await call("/api/demo?mode=once");
+  if (!r.ok) setBusy(false, r.msg || "启动失败");
+});
+B.loop.addEventListener("click", async () => {
+  setBusy(true, "循环演示中…");
+  const r = await call("/api/demo?mode=loop");
+  if (!r.ok) setBusy(false, r.msg || "启动失败");
+});
+B.stop.addEventListener("click", async () => {
+  setBusy(false, "正在释放…");
+  const r = await call("/api/stop");
+  ST.textContent = r.msg || "已释放";
+  setBusy(false, r.msg || "已释放");
+});
+async function statusTick() {
+  try {
+    const r = await fetch(`/api/status?t=${Date.now()}`);
+    const d = await r.json();
+    $("n-eng").textContent = (d.engines || 0) + "/4";
+    if (d.busy) setBusy(true, "运行中…");
+    else if (ST.textContent === "运行中…" || ST.textContent.indexOf("启动") === 0) {
+      setBusy(false, d.last === "done" ? "已完成（引擎已释放）" : "空闲");
+    }
+  } catch (e) { /* ignore */ }
+}
+setInterval(statusTick, 2500); statusTick();
 </script>
 </body>
 </html>

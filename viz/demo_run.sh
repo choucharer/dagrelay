@@ -2,12 +2,13 @@
 # ============================================================================
 #  viz/demo_run.sh —— 一键演示：确保引擎与派发器就绪，跑一轮可视化负载
 #
-#  用法： bash viz/demo_run.sh [数据集] [轨迹] [请求数]
-#  默认： dup_g05（有 L1 命中）+ 其 2tps 轨迹 + 24 请求
+#  用法： bash viz/demo_run.sh [--release|-r] [--stop] [数据集 轨迹 请求数]
+#    --release  跑完自动停掉引擎与派发器，释放 GPU
+#    --stop     只停引擎与派发器（不跑演示）
 #
+#  默认负载：dup_g05（有 L1 命中）+ 其 2tps 轨迹 + 24 请求
 #  事件写到 /tmp/ceres_viz.ndjson，由本地 viz/server.py 轮询展示。
 #  模型目录：优先环境变量 CERES_MODEL，其次 ~/.ceres_model 或 $ROOT/.ceres_model
-#            （本机配置，不进仓库）。
 # ============================================================================
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,6 +16,32 @@ ROOT="$(dirname "$HERE")"
 # shellcheck disable=SC1091
 source "$ROOT/env.sh"
 cd "$ROOT" || exit 1
+
+RELEASE=0
+STOP_ONLY=0
+ARGS=()
+for a in "$@"; do
+  case "$a" in
+    --release|-r) RELEASE=1 ;;
+    --stop)       STOP_ONLY=1 ;;
+    *)            ARGS+=("$a") ;;
+  esac
+done
+
+stop_all() {
+  echo "[viz] 停止派发器与引擎..."
+  pkill -9 -f 'preble_balancer\.py' 2>/dev/null
+  pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
+  pkill -9 -f 'vllm_api_server\.py' 2>/dev/null
+  sleep 2
+  n=$(pgrep -f 'vllm_api_server\.py|VLLM::EngineCore' 2>/dev/null | wc -l)
+  echo "[viz] 剩余进程: $n"
+}
+
+if [ "$STOP_ONLY" = "1" ]; then
+  stop_all
+  exit 0
+fi
 
 # ---- 模型目录 ----
 if [ ! -d "${CERES_MODEL:-}" ]; then
@@ -31,9 +58,9 @@ if [ ! -d "${CERES_MODEL:-}" ]; then
 fi
 export CERES_MODEL
 
-DS="${1:-$ROOT/data/datasets/dup_g05.jsonl}"
-TR="${2:-$ROOT/data/traces/dup_g05_2tps.csv}"
-REQS="${3:-24}"
+DS="${ARGS[0]:-$ROOT/data/datasets/dup_g05.jsonl}"
+TR="${ARGS[1]:-$ROOT/data/traces/dup_g05_2tps.csv}"
+REQS="${ARGS[2]:-24}"
 VIZ_FILE="${CERES_VIZ_FILE:-/tmp/ceres_viz.ndjson}"
 BAL_PORT="${CERES_BAL_PORT:-8280}"
 ENG="http://127.0.0.1:${CERES_ENG_BASE}/generate"
@@ -69,7 +96,7 @@ for i in $(seq 1 40); do
   [ "$c" = "200" ] && break
 done
 echo "[viz] 派发器: ${c:-?}"
-[ "$c" != "200" ] && { echo "[viz] 派发器未就绪，日志尾："; tail -3 /tmp/viz_demo_balancer.log; exit 1; }
+[ "$c" != "200" ] && { echo "[viz] 派发器未就绪"; tail -3 /tmp/viz_demo_balancer.log; exit 1; }
 
 echo "[viz] 跑演示负载: $(basename "$DS") × $REQS"
 rm -f "$VIZ_FILE"
@@ -84,3 +111,7 @@ CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
 
 n=$(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0)
 echo "[viz] 完成，事件 $n 条 → $VIZ_FILE"
+
+if [ "$RELEASE" = "1" ]; then
+  stop_all
+fi
