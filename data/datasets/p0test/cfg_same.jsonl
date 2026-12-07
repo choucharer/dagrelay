@@ -1,0 +1,2 @@
+{"qid":"c3","question":"Q","answer":"1","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"Compute 6*6","reuse_key":"k:cfg2","deps":[]}]}
+{"qid":"c4","question":"Q","answer":"1","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"Compute 6*6","reuse_key":"k:cfg2","deps":[]}]}

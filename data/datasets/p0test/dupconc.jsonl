@@ -1,0 +1,2 @@
+{"qid":"D2","question":"What is 17*5?","answer":"85","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"ddup concurrent probe","reuse_key":"k:dupid2","deps":[]}]}
+{"qid":"D2","question":"What is 17*5?","answer":"85","dataset":"gsm8k","steps":[{"sid":"a","kind":"solve","own_prompt":"ddup concurrent probe","reuse_key":"k:dupid2","deps":[]}]}

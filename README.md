@@ -42,7 +42,9 @@
 │   ├── cache_key.py        结构化缓存键
 │   └── sig.py              签名构造
 │
-├── data/                   负载生成器与数据集（数据集不入库）
+├── data/
+│   ├── datasets/         实验数据集（JSONL，每题含 steps/deps/answer）
+│   └── traces/           到达时间轨迹（CSV，每行一个时间戳）
 └── vendor/preble_src/      上游 Preble（Apache-2.0，不改动）
 ```
 
