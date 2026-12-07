@@ -198,7 +198,7 @@ if [ "${SKIP_ENGINE_START}" = "1" ]; then
   pkill -9 -f "dispatch/orchestrator.py" 2>/dev/null
 else
 if [ "${SKIP_ENGINE_START}" != "1" ]; then
-  bash ${CERES_ROOT}/experiments/remote_cleanup.sh > /dev/null 2>&1
+  [ -f ${CERES_ROOT}/experiments/remote_cleanup.sh ] && bash ${CERES_ROOT}/experiments/remote_cleanup.sh > /dev/null 2>&1
 fi
   pkill -9 -f "runtime/engine.py" 2>/dev/null
   pkill -9 -f "dispatch/balancer.py" 2>/dev/null
@@ -267,7 +267,7 @@ if [ "$READY" != "1" ]; then
   echo "ENGINE_FAIL" > "$OUT/summary.txt"
   echo "[abort] engines not ready ($ok/$N) $OUT"
 if [ "${SKIP_ENGINE_START}" != "1" ]; then
-  bash ${CERES_ROOT}/experiments/remote_cleanup.sh > /dev/null 2>&1
+  [ -f ${CERES_ROOT}/experiments/remote_cleanup.sh ] && bash ${CERES_ROOT}/experiments/remote_cleanup.sh > /dev/null 2>&1
 fi
   exit 5
 fi
@@ -532,7 +532,7 @@ for p in "${PIDS[@]}"; do kill -9 $p 2>/dev/null || true; done
 sleep 1
 # 说明见文档
 if [ "${SKIP_ENGINE_START}" != "1" ]; then
-bash ${CERES_ROOT}/experiments/remote_cleanup.sh > "$OUT/cleanup.log" 2>&1 || true
+[ -f ${CERES_ROOT}/experiments/remote_cleanup.sh ] && bash ${CERES_ROOT}/experiments/remote_cleanup.sh > "$OUT/cleanup.log" 2>&1 || true
 else echo "[reuse] 跳过结尾 cleanup（保护 82xx 引擎）"; fi
 [ -n "$GPU_SAMPLER_PID" ] && kill $GPU_SAMPLER_PID 2>/dev/null
 # P0 闸门：校验哨兵 —— 证明 balancer.py 真被加载，且是当前版本
@@ -554,4 +554,4 @@ echo "[done] $OUT"
 
 # C：文献级指标（TTFT / TPOT / 前缀缓存命中率）
 # 放在脚本最末尾：此后再没有对 summary.txt 的覆写
-"$PY" "$CERES_ROOT/experiments/report_metrics.py" "$OUT" >> "$OUT/summary.txt" 2>/dev/null || true
+"$PY" "$CERES_ROOT/Kairos/serving/report_metrics.py" "$OUT" >> "$OUT/summary.txt" 2>/dev/null || true

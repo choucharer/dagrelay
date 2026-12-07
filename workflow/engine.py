@@ -925,7 +925,7 @@ def main():
 
     n = len(results)
     acc = 100.0 * sum(1 for x in results if x["correct"]) / max(1, n)
-    durs = sorted(x["duration"] for x in results)
+    durs = sorted(x["duration"] for x in results if x.get("duration") is not None)
     calls = sum(x["calls"] for x in results) / max(1, n)
     if os.environ.get("CERES_PLAN_CACHE", "0") == "1":
         _tot = _plan_stats["hit"] + _plan_stats["miss"] + _plan_stats["fallback"]

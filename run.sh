@@ -6,8 +6,6 @@
 #  ./run.sh engines     起 N 个引擎（顺序启动，每个等 serving <port>）
 #  ./run.sh stop        停引擎与派发器
 #  ./run.sh smoke       端到端冒烟（10 请求，复用已在跑的引擎）
-#  ./run.sh phases      列出 run_all_final.sh 里的全部 phase
-#  ./run.sh e30|e31|... 跑某个 phase
 # ============================================================================
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,9 +59,6 @@ cmd_smoke () {
   echo "  结果目录: $(ls -dt "$CERES_ROOT"/e2e/smoke_* 2>/dev/null | head -1)"
 }
 
-cmd_phases () {
-  grep -oE '^\s+E[0-9]+\) do_E[0-9]+ ;;' "$CERES_ROOT/experiments/run_all_final.sh" | tr -d ' )' | head -40
-}
 
 PHASE="${1:-}"
 case "$PHASE" in
@@ -74,13 +69,4 @@ case "$PHASE" in
   engines)   cmd_engines ;;
   stop)      cmd_stop ;;
   smoke)     cmd_smoke ;;
-  phases)    cmd_phases ;;
-  *)
-    # 其余一律转给 run_all_final.sh 的 phase（把 e30 -> E30）
-    shift
-    PHASE_UP="$(printf '%s' "$PHASE" | tr '[:lower:]' '[:upper:]')"
-    echo "==== 运行 phase: $PHASE_UP  (REPS=${REPS:-3}) ===="
-    CERES_DRYRUN="${CERES_DRYRUN:-1}" REPS="${REPS:-3}" \
-      bash "$CERES_ROOT/experiments/run_all_final.sh" "$PHASE_UP" "$@"
-    ;;
 esac
