@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>DAGRelay 数据流</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#2b3440;--fg:#e6edf3;--dim:#8b949e;
+      --blue:#3b82f6;--green:#22c55e;--orange:#f59e0b;--purple:#a855f7;--gray:#57606a}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
+  font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;overflow:hidden}
+#top{position:absolute;left:16px;top:12px;display:flex;gap:26px;align-items:baseline}
+#top h1{font-size:15px;margin:0;letter-spacing:.5px}
+.k{color:var(--dim)}.k b{color:var(--fg);font-size:16px;margin-left:6px}
+#stage{position:absolute;inset:0}
+svg{width:100%;height:100%}
+.node rect{fill:var(--panel);stroke:var(--line);stroke-width:1.5;rx:10}
+.node .t{fill:var(--fg);font-size:13px}
+.node .s{fill:var(--dim);font-size:11px}
+.node .c{fill:var(--fg);font-size:18px;font-weight:600}
+.edge{stroke:var(--line);stroke-width:1.6;fill:none;marker-end:url(#arw)}
+.edge.hot{stroke:var(--blue);stroke-width:2.2}
+.lbl{fill:var(--dim);font-size:11px}
+#flow{position:absolute;right:16px;top:12px;font-size:11px;color:var(--dim);text-align:right}
+</style>
+</head>
+<body>
+<div id="top">
+  <h1>DAGRelay 数据流</h1>
+  <span class="k">到达<b id="n-arr">0</b></span>
+  <span class="k">步骤<b id="n-step">0</b></span>
+  <span class="k">L1 命中<b id="n-hit">0</b></span>
+  <span class="k">派发<b id="n-disp">0</b></span>
+  <span class="k">LAS 退出<b id="n-cut">0</b></span>
+  <span class="k">完成<b id="n-end">0</b></span>
+</div>
+<div id="flow">事件 <b id="n-ev">0</b></div>
+<div id="stage"></div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+const W = 1360, H = 780;
+const ENG = ["8210", "8211", "8212", "8213"];
+const ENGC = {"8210": "#3b82f6", "8211": "#22c55e", "8212": "#f59e0b", "8213": "#a855f7"};
+
+// 节点：id -> {x,y,w,h,title,sub,counterKey}
+const NODES = {
+  arr:  {x: 40,  y: 300, w: 130, h: 74, title: "请求到达", sub: "trace 按时间戳", key: "arr"},
+  dag:  {x: 210, y: 300, w: 160, h: 74, title: "DyFlow 执行", sub: "DAG 按依赖调度", key: "step"},
+  l1:   {x: 410, y: 300, w: 150, h: 74, title: "L1 答案缓存", sub: "命中则不请求", key: "hit"},
+  l2:   {x: 600, y: 300, w: 160, h: 74, title: "L2 前缀派发", sub: "前缀亲和 + 兜底", key: "disp"},
+  done: {x: 1130, y: 300, w: 150, h: 74, title: "交付", sub: "返回答案", key: "end"},
+  las:  {x: 620, y: 520, w: 150, h: 74, title: "LAS 判定", sub: "并行重复步", key: "cut"},
+  cut:  {x: 830, y: 520, w: 150, h: 74, title: "提前退出", sub: "跳过剩余步", key: "cut"},
+};
+ENG.forEach((e, i) => {
+  NODES["eng" + e] = {x: 830, y: 150 + i * 86, w: 170, h: 66,
+                      title: "引擎 :" + e, sub: "vLLM", key: "eng" + e, color: ENGC[e]};
+});
+
+// 路径（点序列），用于动画
+function mid(a, b, dx = 0, dy = 0) {
+  const A = NODES[a], B = NODES[b];
+  return [[A.x + A.w, A.y + A.h / 2], [B.x, B.y + B.h / 2]];
+}
+const PATHS = {
+  arr_dag:  mid("arr", "dag"),
+  dag_l1:   mid("dag", "l1"),
+  l1_hit:   [[NODES.l1.x + NODES.l1.w, NODES.l1.y + 20], [NODES.done.x, NODES.done.y + 26]],
+  l1_l2:    mid("l1", "l2"),
+  l2_eng:   ENG.map(e => [[NODES.l2.x + NODES.l2.w, NODES.l2.y + NODES.l2.h / 2],
+                          [NODES["eng" + e].x, NODES["eng" + e].y + NODES["eng" + e].h / 2]]),
+  eng_done: ENG.map(e => [[NODES["eng" + e].x + NODES["eng" + e].w, NODES["eng" + e].y + NODES["eng" + e].h / 2],
+                          [NODES.done.x, NODES.done.y + 40]]),
+  eng_las:  ENG.map(e => [[NODES["eng" + e].x + 40, NODES["eng" + e].y + NODES["eng" + e].h],
+                          [NODES.las.x + 40, NODES.las.y]]),
+  las_cut:  mid("las", "cut"),
+  cut_done: [[NODES.cut.x + NODES.cut.w, NODES.cut.y + NODES.cut.h / 2], [NODES.done.x, NODES.done.y + 56]],
+};
+
+const svg = document.createElementNS(NS, "svg");
+svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+document.getElementById("stage").appendChild(svg);
+
+// 箭头定义
+const defs = document.createElementNS(NS, "defs");
+defs.innerHTML = '<marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3f4a58"/></marker>';
+svg.appendChild(defs);
+
+// 连线
+const edgeEls = {};
+function addEdge(name, pts, label) {
+  const d = "M" + pts.map(p => p.join(",")).join(" L");
+  const p = document.createElementNS(NS, "path");
+  p.setAttribute("d", d);
+  p.setAttribute("class", "edge");
+  svg.appendChild(p);
+  edgeEls[name] = p;
+  if (label) {
+    const t = document.createElementNS(NS, "text");
+    t.setAttribute("x", (pts[0][0] + pts[1][0]) / 2);
+    t.setAttribute("y", (pts[0][1] + pts[1][1]) / 2 - 6);
+    t.setAttribute("class", "lbl");
+    t.setAttribute("text-anchor", "middle");
+    t.textContent = label;
+    svg.appendChild(t);
+  }
+}
+addEdge("arr_dag", PATHS.arr_dag);
+addEdge("dag_l1", PATHS.dag_l1);
+addEdge("l1_hit", PATHS.l1_hit, "命中");
+addEdge("l1_l2", PATHS.l1_l2, "未命中");
+PATHS.l2_eng.forEach((p, i) => addEdge("l2_eng" + i, p));
+PATHS.eng_done.forEach((p, i) => addEdge("eng_done" + i, p));
+PATHS.eng_las.forEach((p, i) => addEdge("eng_las" + i, p));
+addEdge("las_cut", PATHS.las_cut);
+addEdge("cut_done", PATHS.cut_done);
+
+// 节点渲染
+const counterEls = {};
+for (const [id, n] of Object.entries(NODES)) {
+  const g = document.createElementNS(NS, "g");
+  g.setAttribute("class", "node");
+  const r = document.createElementNS(NS, "rect");
+  r.setAttribute("x", n.x); r.setAttribute("y", n.y);
+  r.setAttribute("width", n.w); r.setAttribute("height", n.h);
+  if (n.color) r.setAttribute("stroke", n.color);
+  g.appendChild(r);
+  const t = document.createElementNS(NS, "text");
+  t.setAttribute("x", n.x + 12); t.setAttribute("y", n.y + 24);
+  t.setAttribute("class", "t"); t.textContent = n.title;
+  g.appendChild(t);
+  const s = document.createElementNS(NS, "text");
+  s.setAttribute("x", n.x + 12); s.setAttribute("y", n.y + 42);
+  s.setAttribute("class", "s"); s.textContent = n.sub;
+  g.appendChild(s);
+  const c = document.createElementNS(NS, "text");
+  c.setAttribute("x", n.x + n.w - 12); c.setAttribute("y", n.y + n.h - 12);
+  c.setAttribute("class", "c"); c.setAttribute("text-anchor", "end");
+  c.textContent = "0";
+  g.appendChild(c);
+  counterEls[id] = c;
+  svg.appendChild(g);
+}
+
+// 动画点
+const dots = [];
+function spawn(name, color, delay) {
+  const pts = /l2_eng|eng_done|eng_las/.test(name) ? PATHS[name][0] : PATHS[name];
+  if (!pts) return;
+  dots.push({pts: pts, t0: performance.now() + (delay || 0), dur: 620,
+             color: color || "#3b82f6"});
+  const el = edgeEls[name];
+  if (el) {
+    el.classList.add("hot");
+    setTimeout(() => el.classList.remove("hot"), 700);
+  }
+}
+function animate() {
+  const now = performance.now();
+  svg.querySelectorAll(".fdot").forEach(e => e.remove());
+  for (let i = dots.length - 1; i >= 0; i--) {
+    const d = dots[i];
+    const u = (now - d.t0) / d.dur;
+    if (u >= 1) { dots.splice(i, 1); continue; }
+    if (u < 0) continue;
+    const seg = d.pts.length - 1;
+    const pos = u * seg;
+    const k = Math.min(seg - 1, Math.floor(pos));
+    const f = pos - k;
+    const x = d.pts[k][0] + (d.pts[k + 1][0] - d.pts[k][0]) * f;
+    const y = d.pts[k][1] + (d.pts[k + 1][1] - d.pts[k][1]) * f;
+    const c = document.createElementNS(NS, "circle");
+    c.setAttribute("class", "fdot");
+    c.setAttribute("cx", x); c.setAttribute("cy", y); c.setAttribute("r", 4.5);
+    c.setAttribute("fill", d.color);
+    c.setAttribute("opacity", String(1 - 0.25 * u));
+    svg.appendChild(c);
+  }
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+// 计数与事件处理
+const C = {arr: 0, step: 0, hit: 0, disp: 0, cut: 0, end: 0,
+           eng8210: 0, eng8211: 0, eng8212: 0, eng8213: 0};
+function bump(id) {
+  if (C[id] === undefined) C[id] = 0;
+  C[id]++;
+  if (counterEls[id]) counterEls[id].textContent = C[id];
+}
+const H = {arr: "n-arr", step: "n-step", hit: "n-hit", disp: "n-disp",
+           cut: "n-cut", end: "n-end"};
+function bumpH(id) {
+  if (H[id]) document.getElementById(H[id]).textContent = C[id];
+}
+
+let since = 0, nEv = 0;
+const openByQid = {};
+async function tick() {
+  try {
+    const r = await fetch(`/events?since=${since}&t=${Date.now()}`);
+    const data = await r.json();
+    (data.events || []).forEach(ev => {
+      if (ev.seq <= since) return;
+      since = ev.seq; nEv++;
+      document.getElementById("n-ev").textContent = nEv;
+      const q = ev.qid;
+      if (ev.kind === "req_start") {
+        bump("arr"); bumpH("arr");
+        (openByQid[q] = openByQid[q] || []).push(1);
+        spawn("arr_dag", "#58a6ff");
+        setTimeout(() => spawn("dag_l1", "#58a6ff"), 300);
+      } else if (ev.kind === "step_start") {
+        bump("step"); bumpH("step");
+      } else if (ev.kind === "dispatch") {
+        bump("disp"); bumpH("disp");
+        const idx = ENG.indexOf(String(ev.engine));
+        if (idx >= 0) { bump("eng" + ev.engine); bumpH(null); }
+        spawn("l1_l2", "#8b949e", 0);
+        if (idx >= 0) spawn("l2_eng" + idx, ENGC[ev.engine], 260);
+      } else if (ev.kind === "las_exit") {
+        bump("cut"); bumpH("cut");
+        spawn("las_cut", "#fbbf24", 0);
+        setTimeout(() => spawn("cut_done", "#fbbf24"), 320);
+      } else if (ev.kind === "req_end") {
+        bump("end"); bumpH("end");
+        if ((ev.cache_hit || 0) > 0) {
+          C.hit += ev.cache_hit;
+          counterEls.l1.textContent = C.hit;
+          document.getElementById("n-hit").textContent = C.hit;
+          spawn("l1_hit", "#22c55e", 0);
+        }
+        if (openByQid[q] && openByQid[q].length) openByQid[q].pop();
+        spawn("eng_done0", "#f59e0b", 0);
+      }
+    });
+  } catch (e) { /* 断线时静默重试 */ }
+}
+setInterval(tick, 600); tick();
+</script>
+</body>
+</html>

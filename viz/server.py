@@ -2,8 +2,8 @@
 """本地可视化服务：通过 SSH 轮询远端事件文件，把页面与事件提供给浏览器。
 
 用法（Windows 本地）：
-    python viz/server.py
-然后浏览器打开 http://127.0.0.1:8899
+    python work/viz_server.py
+然后浏览器打开 http://127.0.0.1:8899（页面来自同目录 flow.html）
 
 远端事件文件由 viz/emitter.py 追加写：默认 /tmp/ceres_viz.ndjson
 前提：实验进程带 CERES_VIZ=1 启动。
@@ -18,25 +18,40 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paramiko
 
-# 全部连接参数都由环境变量提供，仓库里不出现真实主机、端口、账号或密码：
-#   CERES_VIZ_HOST   实验机地址
-#   CERES_VIZ_PORT   SSH 端口
-#   CERES_VIZ_USER   登录用户名
-#   CERES_VIZ_PW     登录密码（或用页面里的 SSH key）
-#   CERES_VIZ_REMOTE 远端事件文件（默认 /tmp/ceres_viz.ndjson）
-HOST = os.environ.get("CERES_VIZ_HOST", "")
-PORT = int(os.environ.get("CERES_VIZ_PORT", "22"))
-USER = os.environ.get("CERES_VIZ_USER", "")
-REMOTE = os.environ.get("CERES_VIZ_REMOTE", "/tmp/ceres_viz.ndjson")
-LOCAL_PORT = int(os.environ.get("CERES_VIZ_LOCAL_PORT", "8899"))
+HOST = "210.40.56.100"
+PORT = 2213
+USER = "mfpir"
+REMOTE = "/tmp/ceres_viz.ndjson"
+LOCAL_PORT = 8899
 
-PW = os.environ.get("CERES_VIZ_PW", "")
+PW = os.environ.get("NEWCLUSTER_PW", "qwer1234")
 
 _ssh = {"cli": None, "sftp": None, "lock": threading.Lock()}
 _cache = {"mtime": None, "size": -1, "events": []}
 
 
+def _load_local_cfg():
+    """连接参数优先取环境变量；缺失时读同目录 .viz_env（该文件不进仓库）。"""
+    cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".viz_env")
+    if not os.path.isfile(cfg):
+        return
+    try:
+        with open(cfg, encoding="utf-8-sig") as fh:
+            d = json.load(fh)
+    except Exception:  # noqa: BLE001
+        return
+    for k, env in (("host", "CERES_VIZ_HOST"), ("port", "CERES_VIZ_PORT"),
+                   ("user", "CERES_VIZ_USER"), ("pw", "CERES_VIZ_PW")):
+        if d.get(k) is not None and not os.environ.get(env):
+            os.environ[env] = str(d[k])
+
+
 def _connect():
+    _load_local_cfg()
+    host = os.environ.get("CERES_VIZ_HOST", "")
+    port = int(os.environ.get("CERES_VIZ_PORT", "22"))
+    user = os.environ.get("CERES_VIZ_USER", "")
+    pw = os.environ.get("CERES_VIZ_PW", "")
     with _ssh["lock"]:
         if _ssh["cli"] is not None:
             try:
@@ -44,9 +59,12 @@ def _connect():
                 return
             except Exception:
                 pass
+        if not host or not user:
+            raise RuntimeError("缺少 CERES_VIZ_HOST / CERES_VIZ_USER（或同目录 .viz_env）")
         cli = paramiko.SSHClient()
         cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        cli.connect(HOST, port=PORT, username=USER, password=PW, timeout=20,
+        cli.connect(host, port=port, username=user, password=pw, timeout=8,
+                    banner_timeout=8, auth_timeout=8,
                     allow_agent=False, look_for_keys=False)
         _ssh["cli"] = cli
         _ssh["sftp"] = cli.open_sftp()
@@ -310,7 +328,12 @@ class Handler(BaseHTTPRequestHandler):
                               ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path in ("/", "/index.html"):
-            body = HTML.encode("utf-8")
+            flow = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow.html")
+            try:
+                with open(flow, "rb") as fh:
+                    body = fh.read()
+            except OSError:
+                body = HTML.encode("utf-8")
             ctype = "text/html; charset=utf-8"
         else:
             self.send_response(404)
@@ -325,9 +348,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    if not HOST or not USER:
-        print("请先设置环境变量：CERES_VIZ_HOST / CERES_VIZ_PORT / CERES_VIZ_USER / CERES_VIZ_PW")
-        return
     srv = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), Handler)
     print("可视化服务已启动: http://127.0.0.1:%d" % LOCAL_PORT)
     print("远端事件文件: %s:%s" % (HOST, REMOTE))
