@@ -149,6 +149,19 @@ LAS 提前退出、以及实际派发到的引擎写成事件流（JSONL），�
 
 启用方式（默认关闭，不影响实验）：
 
+一键启动（Windows，需在本机配置 `viz/.viz_env`：host / port / user / pw / cc / remote_root）：
+
+```powershell
+.\viz\start.ps1 -Demo     # 起视图 + 跑一轮演示负载（页面立即有数据流动）
+.\viz\start.ps1 -Loop     # 循环跑演示（Ctrl+C 停止）
+.\viz\start.ps1 -Stop     # 停本地视图服务
+```
+
+页面上半部分是**系统数据流**（到达 → DyFlow → L1 → L2 → 引擎 → 交付，旁路 LAS 判定），
+下半部分是**逐请求 DAG**（命中/引擎/跳过逐节点着色）。
+
+手动方式：
+
 ```bash
 # 1) 实验时加 CERES_VIZ=1
 CERES_VIZ=1 CERES_VIZ_FILE=/tmp/ceres_viz.ndjson ... bash Kairos/serving/run_trace.sh
