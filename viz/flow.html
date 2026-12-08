@@ -148,6 +148,7 @@ const PATHS = {
   ]);
 });
 const EDGES = {};
+const SPAWN_PATHS = {};   // 名字 → 具体路径（eng_done0 等）
 const PENDING_LABELS = [];
 function edge(name, pts, label) {
   const el = document.createElementNS(NS, "path");
@@ -175,9 +176,9 @@ edge("l1_hit", PATHS.l1_hit);
   svg.appendChild(t);
 })(); edge("l1_l2", PATHS.l1_l2, "未命中");
 ["8210", "8211", "8212", "8213"].forEach((e, i) => {
-  if (PATHS.l2_eng[i]) edge("l2_eng" + i, PATHS.l2_eng[i]);
-  if (PATHS.eng_done[i]) edge("eng_done" + i, PATHS.eng_done[i]);
-  if (PATHS.eng_las[i]) edge("eng_las" + i, PATHS.eng_las[i]);
+  if (PATHS.l2_eng[i]) { edge("l2_eng" + i, PATHS.l2_eng[i]); SPAWN_PATHS["l2_eng" + i] = PATHS.l2_eng[i]; }
+  if (PATHS.eng_done[i]) { edge("eng_done" + i, PATHS.eng_done[i]); SPAWN_PATHS["eng_done" + i] = PATHS.eng_done[i]; }
+  if (PATHS.eng_las[i]) { edge("eng_las" + i, PATHS.eng_las[i]); SPAWN_PATHS["eng_las" + i] = PATHS.eng_las[i]; }
 });
 edge("las_cut", PATHS.las_cut); edge("cut_done", PATHS.cut_done);
 
@@ -227,7 +228,7 @@ PENDING_LABELS.forEach(({pts, label}) => {
 
 const dots = [];
 function spawn(name, color, delay) {
-  let pts = PATHS[name];
+  let pts = SPAWN_PATHS[name] || PATHS[name];
   if (!pts) return;
   // 若为"多路径"（第一个元素是路径），取第一条；若是单条路径（第一个元素是点），直接用
   if (Array.isArray(pts[0]) && Array.isArray(pts[0][0])) pts = pts[0];
