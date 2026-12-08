@@ -142,9 +142,11 @@ MIX_TR="/tmp/viz_mixed_4tps.csv"
 "$CERES_PY" - <<'PY'
 import json, os, datetime
 ROOT = os.environ["CERES_ROOT"]
-dup = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/dup_g05.jsonl"), encoding="utf-8") if l.strip()][:12]
+dup = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/dup_g05.jsonl"), encoding="utf-8") if l.strip()][:6]
 las = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/wf4par.jsonl"), encoding="utf-8") if l.strip()][:12]
 rows = []
+for i, r in enumerate(dup):
+    rr = dict(r); rr["qid"] = "mix_seed_%d" % i; rows.append(rr)
 for i, r in enumerate(dup):
     rr = dict(r); rr["qid"] = "mix_dup_%d" % i; rows.append(rr)
 for i, r in enumerate(las):
@@ -157,7 +159,7 @@ with open("/tmp/viz_mixed_4tps.csv", "w") as fh:
     fh.write("TIMESTAMP\n")
     for i in range(len(rows)):
         fh.write((t0 + datetime.timedelta(seconds=i * 0.25)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
-print("[viz] 混合负载: %d 条（重复题 %d + 并行题 %d）" % (len(rows), len(dup), len(las)))
+print("[viz] 混合负载: %d 条（种子 %d + 重复 %d + 并行 %d）" % (len(rows), len(dup), len(dup), len(las)))
 PY
 DS="$MIX_DS"; TR="$MIX_TR"; REQS=24
 CERES_LAS_EXIT=1

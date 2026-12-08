@@ -243,6 +243,8 @@ def remote_demo(mode):
     CONTROL["last"] = "running"
     CONTROL["stop"] = False
     STATUS["epoch"] = STATUS.get("epoch", 0) + 1
+    with _EV_LOCK:
+        EVENTS["items"] = []
     log("开始：%s" % ("派发请求（引擎需已就绪）" if mode == "once" else "循环派发（引擎需已就绪）"))
     try:
         rounds = 1
@@ -527,7 +529,10 @@ class Handler(BaseHTTPRequestHandler):
                 since = 0
             with _EV_LOCK:
                 cached = list(EVENTS["items"])
-            body = json.dumps({"events": [e for e in cached if e.get("seq", 0) > since]},
+            # since 作为"已读位置"（第几条），而不是事件里的 seq ——
+            # 每轮演示都会清空事件文件、seq 从 1 重新计数，用位置更稳。
+            body = json.dumps({"events": cached[since:] if since > 0 else cached,
+                               "total": len(cached)},
                               ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/status":
