@@ -18,6 +18,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import paramiko
 
+# 运行参数（均可用环境变量覆盖）
+LOCAL_PORT = int(os.environ.get("CERES_VIZ_LOCAL_PORT", "8899"))
+REMOTE = os.environ.get("CERES_VIZ_REMOTE", "/tmp/ceres_viz.ndjson")
+
 
 
 _ssh = {"cli": None, "sftp": None, "lock": threading.Lock()}
@@ -91,7 +95,36 @@ def fetch_events():
         return [{"seq": 0, "kind": "error", "msg": "remote unavailable: %s" % exc}]
 
 
-CONTROL = {"busy": False, "last": "", "mode": ""}
+CONTROL = {"busy": False, "last": "", "mode": "", "step": ""}
+STATUS = {"engines": 0, "updated": 0.0}
+LOG = []
+_LOG_LOCK = threading.Lock()
+_LOG_MAX = 500
+
+
+def log(msg, level="info"):
+    """记录一行可读日志（给页面日志面板用）。"""
+    try:
+        with _LOG_LOCK:
+            LOG.append({"seq": len(LOG) + 1, "t": time.strftime("%H:%M:%S"),
+                        "level": level, "msg": str(msg)[:500]})
+            if len(LOG) > _LOG_MAX:
+                del LOG[: len(LOG) - _LOG_MAX]
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def status_loop():
+    """后台每 5 秒探一次引擎，页面轮询只读缓存，永不阻塞。"""
+    while True:
+        try:
+            n = remote_status()
+            STATUS["engines"] = n
+            STATUS["updated"] = time.time()
+        except Exception as exc:  # noqa: BLE001
+            log("状态探测失败: %s" % exc, "warn")
+        time.sleep(5)
+
 _REMOTE_ROOT_DEFAULT = "~/ceres_portable"
 
 
@@ -122,12 +155,25 @@ def remote_demo(mode):
     CONTROL["mode"] = mode
     CONTROL["last"] = "running"
     flag = " --release" if mode == "once" else ""
+    log("开始：%s%s" % ("启动引擎并演示一轮（结束后自动释放）" if mode == "once" else "循环演示", ""))
     try:
-        out = remote_run("cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag))
-        CONTROL["last"] = "done"
+        cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
+        log("执行远端命令：%s" % cmd)
+        out = remote_run(cmd)
         CONTROL["log"] = out[-4000:]
+        for line in (out or "").splitlines():
+            line = line.strip()
+            if line.startswith("[viz]"):
+                log(line)
+        if mode == "once" and "完成，事件" in (out or ""):
+            log("演示完成，引擎已自动释放", "ok")
+            CONTROL["last"] = "done"
+        else:
+            log("演示结束", "ok")
+            CONTROL["last"] = "done"
     except Exception as exc:  # noqa: BLE001
         CONTROL["last"] = "error: %s" % exc
+        log("失败：%s" % exc, "error")
     finally:
         CONTROL["busy"] = False
 
@@ -360,8 +406,13 @@ setInterval(tick, 700); tick();
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
+    def log_message(self, fmt, *args):
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "_viz_access.log"), "a", encoding="utf-8") as fh:
+                fh.write("%s %s\n" % (self.client_address[0], fmt % args))
+        except Exception:
+            pass
 
     def do_POST(self):
         self.do_GET()
@@ -379,8 +430,21 @@ class Handler(BaseHTTPRequestHandler):
                               ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/status":
-            body = json.dumps({"engines": remote_status(), "busy": CONTROL["busy"],
-                               "last": CONTROL["last"]}, ensure_ascii=False).encode("utf-8")
+            body = json.dumps({"engines": STATUS["engines"], "busy": CONTROL["busy"],
+                               "last": CONTROL["last"],
+                               "updated": int(time.time() - STATUS["updated"])
+                               if STATUS["updated"] else -1},
+                              ensure_ascii=False).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
+        elif parsed.path == "/api/log":
+            qs2 = urllib.parse.parse_qs(parsed.query)
+            try:
+                since = int(qs2.get("since", ["0"])[0])
+            except ValueError:
+                since = 0
+            with _LOG_LOCK:
+                items = [e for e in LOG if e["seq"] > since]
+            body = json.dumps({"log": items}, ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/demo":
             mode = "once"
@@ -388,15 +452,19 @@ class Handler(BaseHTTPRequestHandler):
             if qs.get("mode", ["once"])[0] == "loop":
                 mode = "loop"
             if CONTROL["busy"]:
+                log("忽略：已有任务在跑", "warn")
                 body = json.dumps({"ok": False, "msg": "已有任务在跑"}, ensure_ascii=False).encode("utf-8")
             else:
+                log("收到指令：启动演示（mode=%s）" % mode)
                 threading.Thread(target=remote_demo, args=(mode,), daemon=True).start()
                 body = json.dumps({"ok": True, "mode": mode}, ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/stop":
+            log("收到指令：释放引擎")
             try:
                 remote_run("cd %s && bash viz/demo_run.sh --stop" % _remote_root(), timeout=120)
                 msg = "已停止引擎与派发器"
+                log("引擎与派发器已停止，GPU 已释放", "ok")
             except Exception as exc:  # noqa: BLE001
                 msg = "停止失败: %s" % exc
             body = json.dumps({"ok": True, "msg": msg}, ensure_ascii=False).encode("utf-8")
@@ -422,9 +490,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    srv = ThreadingHTTPServer(("127.0.0.1", LOCAL_PORT), Handler)
-    print("可视化服务已启动: http://127.0.0.1:%d" % LOCAL_PORT)
-    print("远端事件文件: %s:%s" % (HOST, REMOTE))
+    bind = os.environ.get("CERES_VIZ_BIND", "0.0.0.0")
+    threading.Thread(target=status_loop, daemon=True).start()
+    log("视图服务启动，监听 %s:%d" % (bind, LOCAL_PORT))
+    srv = ThreadingHTTPServer((bind, LOCAL_PORT), Handler)
+    print("可视化服务已启动: 监听 %s:%d（本机 http://127.0.0.1:%d）"
+          % (bind, LOCAL_PORT, LOCAL_PORT))
+    print("远端事件文件: %s" % REMOTE)
     print("（实验需带 CERES_VIZ=1 启动）")
     srv.serve_forever()
 

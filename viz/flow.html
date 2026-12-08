@@ -33,6 +33,16 @@ header h1{font-size:15px;margin:0;letter-spacing:.4px}
 .edge{stroke:#2b3440;stroke-width:1.6;fill:none}
 .edge.hot{stroke:#58a6ff;stroke-width:2.4}
 #tip{position:absolute;right:16px;bottom:8px;color:var(--dim);font-size:11px}
+#logwrap{position:absolute;right:10px;bottom:10px;width:460px;max-height:38%;
+  background:#0f141b;border:1px solid #2b3440;border-radius:8px;display:flex;
+  flex-direction:column;font-size:11.5px;z-index:9}
+#logbar{display:flex;gap:10px;align-items:center;padding:5px 10px;color:#8b949e;
+  border-bottom:1px solid #2b3440;cursor:default}
+#logconn{color:#fbbf24}
+#loglist{overflow:auto;padding:6px 10px;line-height:1.55;white-space:pre-wrap}
+#loglist .i{color:#8b949e}#loglist .ok{color:#4ade80}
+#loglist .warn{color:#fbbf24}#loglist .error{color:#f87171}
+#logwrap.collapsed #loglist{display:none}
 header button{background:#21262d;color:var(--fg);border:1px solid #30363d;border-radius:6px;
   padding:4px 10px;font:12px ui-monospace,Menlo,Consolas,monospace;cursor:pointer}
 header button:hover{background:#30363d}
@@ -60,6 +70,11 @@ header button:disabled{opacity:.45;cursor:default}
 <div id="main">
   <div id="flow"><div id="tip">上：系统数据流（各环节累计）　下：逐请求 DAG（命中 / 引擎 / 跳过）</div></div>
   <div id="cards"></div>
+  <div id="logwrap">
+    <div id="logbar">运行日志 <span id="logconn">连接中…</span>
+      <span style="margin-left:auto;cursor:pointer" id="logtoggle">收起 ▲</span></div>
+    <div id="loglist"></div>
+  </div>
 </div>
 <script>
 const NS = "http://www.w3.org/2000/svg";
@@ -363,6 +378,60 @@ async function statusTick() {
   } catch (e) { /* ignore */ }
 }
 setInterval(statusTick, 2500); statusTick();
+
+/* ===== 日志抽屉 ===== */
+const LOGEL = $("loglist"), LOGCONN = $("logconn"), LOGWRAP = $("logwrap");
+let logSince = 0, localLog = [];
+function addLog(msg, level) {
+  localLog.push({t: new Date().toLocaleTimeString(), level: level || "i", msg: msg});
+  if (localLog.length > 200) localLog.shift();
+  paintLog();
+}
+function paintLog() {
+  const atBottom = LOGEL.scrollTop + LOGEL.clientHeight >= LOGEL.scrollHeight - 20;
+  LOGEL.innerHTML = localLog.slice(-120).map(e =>
+    `<div class="${e.level}">[${e.t}] ${e.msg}</div>`).join("");
+  if (atBottom) LOGEL.scrollTop = LOGEL.scrollHeight;
+}
+$("logtoggle").addEventListener("click", () => {
+  LOGWRAP.classList.toggle("collapsed");
+  $("logtoggle").textContent = LOGWRAP.classList.contains("collapsed") ? "展开 ▼" : "收起 ▲";
+});
+async function logTick() {
+  try {
+    const r = await fetch(`/api/log?since=${logSince}&t=${Date.now()}`);
+    const d = await r.json();
+    (d.log || []).forEach(e => {
+      logSince = Math.max(logSince, e.seq);
+      localLog.push({t: e.t, level: e.level === "ok" ? "ok" :
+                     e.level === "error" ? "error" : e.level === "warn" ? "warn" : "i",
+                     msg: e.msg});
+    });
+    if ((d.log || []).length) paintLog();
+    LOGCONN.textContent = "已连接";
+    LOGCONN.style.color = "#4ade80";
+  } catch (e) {
+    LOGCONN.textContent = "服务未连接（自动重试）";
+    LOGCONN.style.color = "#f87171";
+  }
+}
+setInterval(logTick, 1200); logTick();
+addLog("页面已加载，等待指令。点【启动并演示】开始。");
+
+/* 前端动作也写进日志，失败时能看出卡在哪一步 */
+const _origCall = call;
+call = async function (p) {
+  const t0 = performance.now();
+  addLog("请求 " + p);
+  try {
+    const r = await _origCall(p);
+    addLog("响应 " + JSON.stringify(r), r && r.ok ? "ok" : "warn");
+    return r;
+  } catch (err) {
+    addLog("请求失败 " + p + " — " + err, "error");
+    return {ok: false, msg: String(err)};
+  }
+};
 </script>
 </body>
 </html>
