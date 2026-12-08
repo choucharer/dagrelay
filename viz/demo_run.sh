@@ -1,14 +1,15 @@
 #!/bin/bash
 # ============================================================================
-#  viz/demo_run.sh —— 一键演示：确保引擎与派发器就绪，跑一轮可视化负载
+#  viz/demo_run.sh —— 可视化用的三段式操作
 #
-#  用法： bash viz/demo_run.sh [--release|-r] [--stop] [数据集 轨迹 请求数]
-#    --release  跑完自动停掉引擎与派发器，释放 GPU
-#    --stop     只停引擎与派发器（不跑演示）
+#   bash viz/demo_run.sh --engines-only   只启动引擎并等到全部可推理（不派发）
+#   bash viz/demo_run.sh --demo-only      只跑一轮演示（要求引擎已就绪）
+#   bash viz/demo_run.sh --demo-only --release   跑完演示后释放引擎
+#   bash viz/demo_run.sh --stop           只停止引擎与派发器
 #
-#  默认负载：dup_g05（有 L1 命中）+ 其 2tps 轨迹 + 24 请求
-#  事件写到 /tmp/ceres_viz.ndjson，由本地 viz/server.py 轮询展示。
-#  模型目录：优先环境变量 CERES_MODEL，其次 ~/.ceres_model 或 $ROOT/.ceres_model
+#   不带参数 = 老行为（起引擎 → 等就绪 → 演示 → 不释放）
+#   事件写到 /tmp/ceres_viz.ndjson，由本地 viz/server.py 轮询展示。
+#   模型目录：CERES_MODEL，或 ~/.ceres_model / $ROOT/.ceres_model
 # ============================================================================
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,14 +18,16 @@ ROOT="$(dirname "$HERE")"
 source "$ROOT/env.sh"
 cd "$ROOT" || exit 1
 
+MODE="full"
 RELEASE=0
-STOP_ONLY=0
 ARGS=()
 for a in "$@"; do
   case "$a" in
-    --release|-r) RELEASE=1 ;;
-    --stop)       STOP_ONLY=1 ;;
-    *)            ARGS+=("$a") ;;
+    --engines-only) MODE="engines" ;;
+    --demo-only)    MODE="demo" ;;
+    --release|-r)   RELEASE=1 ;;
+    --stop)         MODE="stop" ;;
+    *)              ARGS+=("$a") ;;
   esac
 done
 
@@ -33,12 +36,12 @@ stop_all() {
   pkill -9 -f 'preble_balancer\.py' 2>/dev/null
   pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
   pkill -9 -f 'vllm_api_server\.py' 2>/dev/null
-  sleep 2
+  sleep 3
   n=$(pgrep -f 'vllm_api_server\.py|VLLM::EngineCore' 2>/dev/null | wc -l)
   echo "[viz] 剩余进程: $n"
 }
 
-if [ "$STOP_ONLY" = "1" ]; then
+if [ "$MODE" = "stop" ]; then
   stop_all
   exit 0
 fi
@@ -46,14 +49,11 @@ fi
 # ---- 模型目录 ----
 if [ ! -d "${CERES_MODEL:-}" ]; then
   for f in "$HOME/.ceres_model" "$ROOT/.ceres_model"; do
-    if [ -f "$f" ]; then
-      CERES_MODEL="$(tr -d '\r\n' < "$f")"
-      break
-    fi
+    if [ -f "$f" ]; then CERES_MODEL="$(tr -d '\r\n' < "$f")"; break; fi
   done
 fi
 if [ ! -d "${CERES_MODEL:-}" ]; then
-  echo "[viz] 缺少模型目录：请设置 CERES_MODEL，或把路径写入 ~/.ceres_model"
+  echo "[viz] 缺少模型目录：请设置 CERES_MODEL，或写入 ~/.ceres_model"
   exit 1
 fi
 export CERES_MODEL
@@ -68,37 +68,55 @@ for i in $(seq 1 $((NENG - 1))); do
   ENG="$ENG,http://127.0.0.1:$((CERES_ENG_BASE + i))/generate"
 done
 
-echo "[viz] 检查引擎..."
-ok=0
-for i in $(seq 0 $((NENG - 1))); do
-  p=$((CERES_ENG_BASE + i))
-  r=$(curl -s --max-time 20 -X POST "http://127.0.0.1:$p/generate" -H 'Content-Type: application/json' \
-      -d '{"prompt":"2+2?","max_tokens":4,"temperature":0}' 2>/dev/null)
-  echo "$r" | grep -qE '"completion_tokens": *[1-9]' && ok=$((ok + 1))
-done
-echo "[viz] 可推理引擎: $ok/$NENG"
-if [ "$ok" -lt "$NENG" ]; then
-  echo "[viz] 启动引擎（冷启动 4 个约 3 分钟）..."
-  bash "$ROOT/scripts/start_engines.sh" || exit 1
-fi
-
-# 等所有引擎真正可推理，避免"只起来一台就开始派发"
-want=$NENG
-waited=0
-while [ "$ok" -lt "$want" ] && [ "$waited" -lt 600 ]; do
-  sleep 5
-  waited=$((waited + 5))
-  ok=0
+probe_engines() {
+  local n=0 i p r
   for i in $(seq 0 $((NENG - 1))); do
     p=$((CERES_ENG_BASE + i))
     r=$(curl -s --max-time 15 -X POST "http://127.0.0.1:$p/generate" -H 'Content-Type: application/json' \
         -d '{"prompt":"2+2?","max_tokens":4,"temperature":0}' 2>/dev/null)
-    echo "$r" | grep -qE '"completion_tokens": *[1-9]' && ok=$((ok + 1))
+    echo "$r" | grep -qE '"completion_tokens": *[1-9]' && n=$((n + 1))
   done
-  echo "[viz] 等待引擎就绪: $ok/$want（已等 ${waited}s）"
-done
-[ "$ok" -lt "$want" ] && { echo "[viz] 引擎未全部就绪（$ok/$want），放弃本次演示"; exit 1; }
-echo "[viz] 引擎全部就绪: $ok/$want"
+  echo "$n"
+}
+
+ensure_engines() {
+  local ok
+  ok=$(probe_engines)
+  echo "[viz] 可推理引擎: $ok/$NENG"
+  if [ "$ok" -lt "$NENG" ]; then
+    echo "[viz] 启动引擎（冷启动 4 个约 3 分钟）..."
+    bash "$ROOT/scripts/start_engines.sh" || exit 1
+  fi
+  local waited=0
+  while [ "$ok" -lt "$NENG" ] && [ "$waited" -lt 600 ]; do
+    sleep 5
+    waited=$((waited + 5))
+    ok=$(probe_engines)
+    echo "[viz] 等待引擎就绪: $ok/$NENG（已等 ${waited}s）"
+  done
+  if [ "$ok" -lt "$NENG" ]; then
+    echo "[viz] 引擎未全部就绪（$ok/$NENG），放弃"
+    exit 1
+  fi
+  echo "[viz] 引擎全部就绪: $ok/$NENG"
+}
+
+if [ "$MODE" = "engines" ]; then
+  ensure_engines
+  echo "[viz] 引擎已就绪，可以做下一步（派发请求）"
+  exit 0
+fi
+
+if [ "$MODE" = "demo" ]; then
+  ok=$(probe_engines)
+  if [ "$ok" -lt "$NENG" ]; then
+    echo "[viz] 引擎未就绪（$ok/$NENG），请先点【启动引擎】"
+    exit 2
+  fi
+  echo "[viz] 引擎就绪: $ok/$NENG"
+else
+  ensure_engines
+fi
 
 echo "[viz] 重启派发器..."
 pkill -9 -f 'preble_balancer\.py' 2>/dev/null
@@ -114,7 +132,7 @@ for i in $(seq 1 40); do
   [ "$c" = "200" ] && break
 done
 echo "[viz] 派发器: ${c:-?}"
-[ "$c" != "200" ] && { echo "[viz] 派发器未就绪"; tail -3 /tmp/viz_demo_balancer.log; exit 1; }
+[ "$c" != "200" ] && { tail -3 /tmp/viz_demo_balancer.log; exit 1; }
 
 echo "[viz] 跑演示负载: $(basename "$DS") × $REQS"
 rm -f "$VIZ_FILE"

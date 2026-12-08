@@ -95,7 +95,7 @@ def fetch_events():
         return [{"seq": 0, "kind": "error", "msg": "remote unavailable: %s" % exc}]
 
 
-CONTROL = {"busy": False, "last": "", "mode": "", "step": ""}
+CONTROL = {"busy": False, "last": "", "mode": "", "step": "", "stop": False}
 STATUS = {"engines": 0, "updated": 0.0}
 EVENTS = {"items": [], "seq": 0, "updated": 0.0}
 _EV_LOCK = threading.Lock()
@@ -200,25 +200,54 @@ def remote_stream(cmd, timeout=3600):
             pass
 
 
+def remote_engines():
+    """只启动引擎并等待全部就绪（不派发）。"""
+    CONTROL["busy"] = True
+    CONTROL["mode"] = "engines"
+    CONTROL["last"] = "running"
+    CONTROL["stop"] = False
+    log("开始：启动引擎（不派发），就绪后请点【派发请求】")
+    try:
+        cmd = "cd %s && bash viz/demo_run.sh --engines-only" % _remote_root()
+        log("执行远端命令：%s" % cmd)
+        for line in remote_stream(cmd):
+            line = line.strip()
+            if line:
+                log(line)
+        CONTROL["last"] = "engines_ready"
+        log("引擎启动流程结束", "ok")
+    except Exception as exc:  # noqa: BLE001
+        CONTROL["last"] = "error: %s" % exc
+        log("启动引擎失败：%s" % exc, "error")
+    finally:
+        CONTROL["busy"] = False
+
+
 def remote_demo(mode):
     """后台跑一轮演示；mode=once 时结束后自动释放引擎。"""
     CONTROL["busy"] = True
     CONTROL["mode"] = mode
     CONTROL["last"] = "running"
-    flag = " --release" if mode == "once" else ""
-    log("开始：%s%s" % ("启动引擎并演示一轮（结束后自动释放）" if mode == "once" else "循环演示", ""))
+    CONTROL["stop"] = False
+    log("开始：%s" % ("派发请求（引擎需已就绪）" if mode == "once" else "循环派发（引擎需已就绪）"))
     try:
-        cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
-        log("执行远端命令：%s" % cmd)
-        lines = []
-        for line in remote_stream(cmd):
-            line = line.strip()
-            if not line:
-                continue
-            lines.append(line)
-            log(line)
-        out = "\n".join(lines)
-        CONTROL["log"] = out[-4000:]
+        rounds = 1
+        while not CONTROL["stop"]:
+            flag = " --demo-only" + (" --release" if (mode == "once" and rounds == 1) else "")
+            cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
+            log("执行远端命令：%s" % cmd)
+            lines = []
+            for line in remote_stream(cmd):
+                line = line.strip()
+                if not line:
+                    continue
+                lines.append(line)
+                log(line)
+            CONTROL["log"] = "\n".join(lines)[-4000:]
+            if mode != "loop" or CONTROL["stop"]:
+                break
+            rounds += 1
+            log("循环：准备下一轮")
         if mode == "once" and "完成，事件" in (out or ""):
             log("演示完成，引擎已自动释放", "ok")
             CONTROL["last"] = "done"
@@ -501,6 +530,15 @@ class Handler(BaseHTTPRequestHandler):
                 items = [e for e in LOG if e["seq"] > since]
             body = json.dumps({"log": items}, ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
+        elif parsed.path == "/api/engines":
+            if CONTROL["busy"]:
+                log("忽略：已有任务在跑", "warn")
+                body = json.dumps({"ok": False, "msg": "已有任务在跑"}, ensure_ascii=False).encode("utf-8")
+            else:
+                log("收到指令：启动引擎")
+                threading.Thread(target=remote_engines, daemon=True).start()
+                body = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
+            ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/demo":
             mode = "once"
             qs = urllib.parse.parse_qs(parsed.query)
@@ -515,7 +553,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.dumps({"ok": True, "mode": mode}, ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/stop":
-            log("收到指令：释放引擎")
+            CONTROL["stop"] = True
+            log("收到指令：释放引擎（同时中止正在跑的演示/循环）")
             try:
                 remote_run("cd %s && bash viz/demo_run.sh --stop" % _remote_root(), timeout=120)
                 msg = "已停止引擎与派发器"
