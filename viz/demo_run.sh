@@ -142,8 +142,8 @@ MIX_TR="/tmp/viz_mixed_4tps.csv"
 "$CERES_PY" - <<'PY'
 import json, os, datetime
 ROOT = os.environ["CERES_ROOT"]
-dup = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/dup_g05.jsonl"), encoding="utf-8") if l.strip()][:6]
-las = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/wf4par.jsonl"), encoding="utf-8") if l.strip()][:12]
+dup = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/dup_g05.jsonl"), encoding="utf-8") if l.strip()][:10]
+las = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/wf4par.jsonl"), encoding="utf-8") if l.strip()][:20]
 rows = []
 for i, r in enumerate(dup):
     rr = dict(r); rr["qid"] = "mix_seed_%d" % i; rows.append(rr)

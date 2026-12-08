@@ -227,8 +227,11 @@ PENDING_LABELS.forEach(({pts, label}) => {
 
 const dots = [];
 function spawn(name, color, delay) {
-  let pts = /l2_eng|eng_done|eng_las/.test(name) ? PATHS[name][0] : PATHS[name];
+  let pts = PATHS[name];
   if (!pts) return;
+  // 若为"多路径"（第一个元素是路径），取第一条；若是单条路径（第一个元素是点），直接用
+  if (Array.isArray(pts[0]) && Array.isArray(pts[0][0])) pts = pts[0];
+  if (!Array.isArray(pts) || !Array.isArray(pts[0])) return;
   dots.push({pts, t0: performance.now() + (delay || 0), dur: 620, color: color || "#58a6ff"});
   const el = EDGES[name];
   if (el) { el.classList.add("hot"); setTimeout(() => el.classList.remove("hot"), 700); }
