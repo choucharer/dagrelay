@@ -517,6 +517,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/status":
             body = json.dumps({"engines": STATUS["engines"], "busy": CONTROL["busy"],
                                "last": CONTROL["last"], "epoch": STATUS.get("epoch", 0),
+                               "event_seq": EVENTS["seq"],
                                "updated": int(time.time() - STATUS["updated"])
                                if STATUS["updated"] else -1},
                               ensure_ascii=False).encode("utf-8")

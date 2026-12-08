@@ -14,8 +14,12 @@ header{position:absolute;left:0;right:0;top:0;height:44px;display:flex;gap:24px;
 header h1{font-size:15px;margin:0;letter-spacing:.4px}
 .k{color:var(--dim)}.k b{color:var(--fg);font-size:15px;margin-left:6px}
 #main{position:absolute;left:0;right:0;top:44px;bottom:0;display:grid;
-  grid-template-rows:54% 46%}
-#flow{position:relative;border-bottom:1px solid var(--line)}
+  grid-template-rows:1fr auto}
+#cardwrap{border-top:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#cardwrap.collapsed #cards{display:none}
+#cardbar{display:flex;justify-content:space-between;padding:5px 14px;color:var(--dim);font-size:12px}
+#cards{display:flex;gap:12px;padding:10px 14px;overflow-x:auto;height:230px}
+#flow{position:relative;min-height:0}
 #flow svg{width:100%;height:100%}
 #cards{display:flex;gap:12px;padding:12px;overflow-x:auto;overflow-y:hidden}
 .card{flex:0 0 520px;background:var(--panel);border:1px solid var(--line);border-radius:10px;
@@ -70,7 +74,10 @@ header button:disabled{opacity:.45;cursor:default}
 </header>
 <div id="main">
   <div id="flow"><div id="tip">上：系统数据流（各环节累计）　下：逐请求 DAG（命中 / 引擎 / 跳过）</div></div>
-  <div id="cards"></div>
+  <div id="cardwrap" class="collapsed">
+    <div id="cardbar"><span>逐请求 DAG</span><span id="cardtoggle" style="cursor:pointer">展开 ▾</span></div>
+    <div id="cards"></div>
+  </div>
   <div id="logwrap">
     <div id="logbar">运行日志 <span id="logconn">连接中…</span>
       <span style="margin-left:auto;cursor:pointer" id="logtoggle">收起 ▲</span></div>
@@ -83,18 +90,20 @@ const ENGC = {"8210": "#3b82f6", "8211": "#22c55e", "8212": "#f59e0b", "8213": "
 const $ = id => document.getElementById(id);
 
 /* ============== 上半部分：系统数据流 ============== */
-const FW = 1360, FH = 520;
+const FW = 1360, FH = 580;
 const FNODES = {
-  arr:  {x: 30,  y: 210, w: 132, h: 74, t: "请求到达", s: "trace 按时间戳", k: "arr"},
-  dag:  {x: 200, y: 210, w: 164, h: 74, t: "DyFlow 执行", s: "DAG 按依赖调度", k: "step"},
-  l1:   {x: 400, y: 210, w: 156, h: 74, t: "L1 答案缓存", s: "命中则不请求", k: "hit"},
-  l2:   {x: 592, y: 210, w: 164, h: 74, t: "L2 前缀派发", s: "前缀亲和 + 兜底", k: "disp"},
-  done: {x: 1180, y: 210, w: 150, h: 74, t: "交付", s: "返回答案", k: "end"},
-  las:  {x: 470, y: 424, w: 156, h: 74, t: "LAS 判定", s: "并行重复步", k: "cut"},
-  cut:  {x: 680, y: 424, w: 150, h: 74, t: "提前退出", s: "跳过剩余步", k: "cut"},
+  arr:  {x: 20,  y: 70, w: 130, h: 70, t: "请求到达", s: "trace 按时间戳", k: "arr"},
+  dag:  {x: 180, y: 70, w: 160, h: 70, t: "DyFlow 执行", s: "DAG 按依赖调度", k: "step"},
+  l1:   {x: 370, y: 70, w: 156, h: 70, t: "L1 答案缓存", s: "命中则不请求", k: "hit"},
+  l2:   {x: 560, y: 70, w: 164, h: 70, t: "L2 前缀派发", s: "前缀亲和 + 兜底", k: "disp"},
+  done: {x: 1170, y: 70, w: 150, h: 70, t: "交付", s: "返回答案", k: "end"},
+  las:  {x: 560, y: 470, w: 156, h: 70, t: "LAS 判定", s: "并行重复步", k: "cut"},
+  cut:  {x: 790, y: 470, w: 150, h: 70, t: "提前退出", s: "跳过剩余步", k: "cut"},
 };
-["8210", "8211", "8212", "8213"].forEach((e, i) => {
-  FNODES["eng" + e] = {x: 810, y: 30 + i * 84, w: 168, h: 66,
+// 引擎 2×2 网格，全部在 L2 下方，箭头从 L2 底部竖直下发
+const GRID = [["8210", 0, 0], ["8211", 1, 0], ["8212", 0, 1], ["8213", 1, 1]];
+GRID.forEach(([e, col, row]) => {
+  FNODES["eng" + e] = {x: 780 + col * 190, y: 210 + row * 105, w: 168, h: 76,
                        t: "引擎 :" + e, s: "vLLM", k: "eng" + e, color: ENGC[e]};
 });
 const svg = document.createElementNS(NS, "svg");
@@ -103,32 +112,54 @@ svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
 $("flow").insertBefore(svg, $("tip"));
 svg.innerHTML = '<defs><marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3f4a58"/></marker></defs>';
 
-const P = (a, b) => [[FNODES[a].x + FNODES[a].w, FNODES[a].y + FNODES[a].h / 2],
-                     [FNODES[b].x, FNODES[b].y + FNODES[b].h / 2]];
-const PATHS = {
-  arr_dag: P("arr", "dag"), dag_l1: P("dag", "l1"), l1_l2: P("l1", "l2"),
-  // 命中路径从 L1 底部绕到引擎下方，再上折进"交付"，不穿过四个引擎框
-  l1_hit: [
-    [FNODES.l1.x + 46, FNODES.l1.y + FNODES.l1.h],
-    [FNODES.l1.x + 46, 524],
-    [FNODES.done.x + 58, 524],
-    [FNODES.done.x + 58, FNODES.done.y + FNODES.done.h]
-  ],
-  las_cut: P("las", "cut"),
-  cut_done: [[FNODES.cut.x + FNODES.cut.w, FNODES.cut.y + 20],
-             [FNODES.done.x, FNODES.done.y + FNODES.done.h - 8]],
-  l2_eng: [], eng_done: [], eng_las: [],
+const P = (a, b, dy) => {
+  const A = FNODES[a], B = FNODES[b];
+  return [[A.x + A.w / 2, A.y + A.h + (dy || 0)], [B.x + B.w / 2, B.y]];
 };
-["8210", "8211", "8212", "8213"].forEach(e => {
-  PATHS.l2_eng.push([[FNODES.l2.x + FNODES.l2.w, FNODES.l2.y + FNODES.l2.h / 2],
-                     [FNODES["eng" + e].x, FNODES["eng" + e].y + FNODES["eng" + e].h / 2]]);
-  PATHS.eng_done.push([[FNODES["eng" + e].x + FNODES["eng" + e].w, FNODES["eng" + e].y + FNODES["eng" + e].h / 2],
-                       [FNODES.done.x, FNODES.done.y + 40]]);
+const PATHS = {
+  // 命中：走最上方，绕开下方所有引擎与 LAS
+  l1_hit: [
+    [FNODES.l1.x + FNODES.l1.w / 2, FNODES.l1.y],
+    [FNODES.l1.x + FNODES.l1.w / 2, 30],
+    [FNODES.done.x + FNODES.done.w / 2, 30],
+    [FNODES.done.x + FNODES.done.w / 2, FNODES.done.y]
+  ],
+  las_cut: [[FNODES.las.x + FNODES.las.w, FNODES.las.y + FNODES.las.h / 2],
+            [FNODES.cut.x, FNODES.cut.y + FNODES.cut.h / 2]],
+  cut_done: [[FNODES.cut.x + FNODES.cut.w, FNODES.cut.y + 22],
+             [1330, FNODES.cut.y + 22], [1330, FNODES.done.y + FNODES.done.h / 2],
+             [FNODES.done.x + FNODES.done.w, FNODES.done.y + FNODES.done.h / 2]],
+  l2_eng: [], eng_done: [], eng_las: [],
+  arr_dag: P("arr", "dag"), dag_l1: P("dag", "l1"), l1_l2: P("l1", "l2"),
+};
+// L2 → 各引擎：先下到 y=170 的横总线，再竖直落到引擎顶
+GRID.forEach(([e]) => {
+  const E = FNODES["eng" + e];
+  PATHS.l2_eng.push([
+    [FNODES.l2.x + FNODES.l2.w / 2, FNODES.l2.y + FNODES.l2.h],
+    [FNODES.l2.x + FNODES.l2.w / 2, 170],
+    [E.x + E.w / 2, 170],
+    [E.x + E.w / 2, E.y]
+  ]);
+});
+// 引擎 → 交付：右侧竖直总线 x=1010 上行到交付
+GRID.forEach(([e]) => {
+  const E = FNODES["eng" + e];
+  PATHS.eng_done.push([
+    [E.x + E.w, E.y + E.h / 2],
+    [1050, E.y + E.h / 2],
+    [1050, FNODES.done.y + FNODES.done.h],
+    [FNODES.done.x + FNODES.done.w / 2, FNODES.done.y + FNODES.done.h]
+  ]);
+});
+// 引擎 → LAS：底部总线 y=430，汇入 LAS 顶部
+GRID.forEach(([e]) => {
+  const E = FNODES["eng" + e];
   PATHS.eng_las.push([
-    [FNODES["eng" + e].x, FNODES["eng" + e].y + FNODES["eng" + e].h / 2],
-    [782, FNODES["eng" + e].y + FNODES["eng" + e].h / 2],
-    [782, FNODES.las.y + 24],
-    [FNODES.las.x + FNODES.las.w, FNODES.las.y + 24]
+    [E.x + E.w / 2, E.y + E.h],
+    [E.x + E.w / 2, 430],
+    [FNODES.las.x + 40, 430],
+    [FNODES.las.x + 40, FNODES.las.y]
   ]);
 });
 const EDGES = {};
@@ -152,7 +183,7 @@ edge("arr_dag", PATHS.arr_dag); edge("dag_l1", PATHS.dag_l1);
 edge("l1_hit", PATHS.l1_hit);
 (function () {
   const t = document.createElementNS(NS, "text");
-  t.setAttribute("x", 700); t.setAttribute("y", 516);
+  t.setAttribute("x", 760); t.setAttribute("y", 22);
   t.setAttribute("fill", "#4ade80"); t.setAttribute("font-size", "11");
   t.setAttribute("text-anchor", "middle"); t.textContent = "命中（不走引擎）";
   svg.appendChild(t);
@@ -380,6 +411,11 @@ async function tick() {
   } catch (e) { /* 断线重试 */ }
   finally { tickBusy = false; }
 }
+$("cardtoggle").addEventListener("click", () => {
+  const w = $("cardwrap");
+  w.classList.toggle("collapsed");
+  $("cardtoggle").textContent = w.classList.contains("collapsed") ? "展开 ▾" : "收起 ▴";
+});
 setInterval(tick, 900); tick();
 
 /* 带超时的 GET：任何一次卡住都不会堵死后续轮询 */
@@ -432,6 +468,11 @@ let lastEng = -1, busySince = 0;
 async function statusTick() {
   try {
     const d = await getJSON(`/api/status?t=${Date.now()}`, 6000);
+    // 首次加载：跳过历史事件，避免一打开就把上一轮流程"回放"一遍
+    if (lastEpoch === -1 && d.event_seq !== undefined) {
+      since = d.event_seq;
+      lastEpoch = d.epoch === undefined ? 0 : d.epoch;
+    }
     if (d.epoch !== undefined && d.epoch !== lastEpoch) {
       if (lastEpoch !== -1) resetAll("新一轮");
       lastEpoch = d.epoch;
