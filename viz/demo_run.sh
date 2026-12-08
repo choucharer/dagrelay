@@ -38,8 +38,35 @@ stop_all() {
   pkill -9 -f 'preble_balancer\.py' 2>/dev/null
   pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
   pkill -9 -f 'vllm_api_server\.py' 2>/dev/null
+  # 按端口兜底：shim(82xx) 与 vLLM 子进程(92xx)
+  local i p sp
+  for i in $(seq 0 $((NENG - 1))); do
+    p=$((CERES_ENG_BASE + i)); sp=$((9210 + i))
+    pkill -9 -f "vllm_api_server\.py --port $p" 2>/dev/null
+    pkill -9 -f "api_server --port $sp" 2>/dev/null
+  done
   sleep 3
   echo "[viz] 剩余进程: $(pgrep -f 'vllm_api_server\.py|VLLM::EngineCore' 2>/dev/null | wc -l)"
+}
+
+# /health 200 但真实推理失败 => 子进程已死，杀掉对应 shim 与子进程让启动脚本重建
+repair_dead_engines() {
+  local i p sp r
+  for i in $(seq 0 $((NENG - 1))); do
+    p=$((CERES_ENG_BASE + i)); sp=$((9210 + i))
+    r=$(curl -s --max-time 10 -X POST "http://127.0.0.1:$p/generate" -H 'Content-Type: application/json' \
+        -d '{"prompt":"2+2?","max_tokens":4,"temperature":0}' 2>/dev/null)
+    if ! echo "$r" | grep -qE '"completion_tokens": *[1-9]'; then
+      h=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$p/health")
+      if [ "$h" = "200" ]; then
+        echo "[viz] :$p 健康但不可推理（子进程已死），清理重建"
+        pkill -9 -f "vllm_api_server\.py --port $p" 2>/dev/null
+        pkill -9 -f "api_server --port $sp" 2>/dev/null
+        pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
+        sleep 2
+      fi
+    fi
+  done
 }
 
 if [ "$MODE" = "stop" ]; then
@@ -88,6 +115,7 @@ probe_engines() {
 ensure_engines() {
   local ok
   cleanup_orphans
+  repair_dead_engines
   ok=$(probe_engines)
   echo "[viz] 可推理引擎: $ok/$NENG"
   if [ "$ok" -lt "$NENG" ]; then
