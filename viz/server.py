@@ -212,9 +212,11 @@ def remote_engines():
     CONTROL["mode"] = "engines"
     CONTROL["last"] = "running"
     CONTROL["stop"] = False
-    my_gen = CONTROL["gen"]
+    my_gen = CONTROL.get("gen", 0)
+
     def aborted():
-        return CONTROL["gen"] != my_gen
+        return CONTROL.get("gen", 0) != my_gen
+
     log("开始：启动引擎（不派发），就绪后请点【派发请求】")
     try:
         cmd = "cd %s && bash viz/demo_run.sh --engines-only" % _remote_root()
@@ -226,9 +228,9 @@ def remote_engines():
         if aborted():
             log("引擎启动已被【释放】中止", "warn")
             CONTROL["last"] = "stopped"
-            return
-        CONTROL["last"] = "engines_ready"
-        log("引擎启动流程结束", "ok")
+        else:
+            CONTROL["last"] = "engines_ready"
+            log("引擎启动流程结束", "ok")
     except Exception as exc:  # noqa: BLE001
         CONTROL["last"] = "error: %s" % exc
         log("启动引擎失败：%s" % exc, "error")
@@ -237,19 +239,25 @@ def remote_engines():
 
 
 def remote_demo(mode):
-    """后台跑一轮演示；mode=once 时结束后自动释放引擎。"""
+    """派发一轮（引擎必须已就绪）；mode=once 结束后自动释放。"""
     CONTROL["busy"] = True
     CONTROL["mode"] = mode
     CONTROL["last"] = "running"
     CONTROL["stop"] = False
+    my_gen = CONTROL.get("gen", 0)
+
+    def aborted():
+        return CONTROL.get("gen", 0) != my_gen
+
     STATUS["epoch"] = STATUS.get("epoch", 0) + 1
     with _EV_LOCK:
         EVENTS["items"] = []
-    log("开始：%s" % ("派发请求（引擎需已就绪）" if mode == "once" else "循环派发（引擎需已就绪）"))
+    log("开始：派发请求（引擎需已就绪）")
     try:
-        rounds = 1
-        while not CONTROL["stop"]:
-            flag = " --demo-only --with-las" + (" --release" if (mode == "once" and rounds == 1) else "")
+        rounds = 0
+        while not aborted():
+            rounds += 1
+            flag = " --demo-only" + (" --release" if (mode == "once" and rounds == 1) else "")
             cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
             log("执行远端命令：%s" % cmd)
             lines = []
@@ -265,14 +273,9 @@ def remote_demo(mode):
                 break
             if mode != "loop" or CONTROL["stop"]:
                 break
-            rounds += 1
             log("循环：准备下一轮")
-        if mode == "once" and "完成，事件" in (out or ""):
-            log("演示完成，引擎已自动释放", "ok")
-            CONTROL["last"] = "done"
-        else:
-            log("演示结束", "ok")
-            CONTROL["last"] = "done"
+        CONTROL["last"] = "done"
+        log("派发流程结束", "ok")
     except Exception as exc:  # noqa: BLE001
         CONTROL["last"] = "error: %s" % exc
         log("失败：%s" % exc, "error")
