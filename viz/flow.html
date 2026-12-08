@@ -148,6 +148,7 @@ const PATHS = {
   ]);
 });
 const EDGES = {};
+const PENDING_LABELS = [];
 function edge(name, pts, label) {
   const el = document.createElementNS(NS, "path");
   el.setAttribute("d", "M" + pts.map(p => p.join(",")).join(" L"));
@@ -155,22 +156,22 @@ function edge(name, pts, label) {
   el.setAttribute("marker-end", "url(#arw)");
   svg.appendChild(el);
   EDGES[name] = el;
-  if (label) {
-    const t = document.createElementNS(NS, "text");
-    t.setAttribute("x", (pts[0][0] + pts[1][0]) / 2);
-    t.setAttribute("y", (pts[0][1] + pts[1][1]) / 2 - 8);
-    t.setAttribute("fill", "#8b949e"); t.setAttribute("font-size", "11");
-    t.setAttribute("text-anchor", "middle"); t.textContent = label;
-    svg.appendChild(t);
-  }
+  if (label) PENDING_LABELS.push({pts: pts, label: label});
 }
 edge("arr_dag", PATHS.arr_dag); edge("dag_l1", PATHS.dag_l1);
 edge("l1_hit", PATHS.l1_hit);
 (function () {
+  const lbl = "命中（不走引擎）";
+  const bw = lbl.length * 12 + 12;
+  const bg2 = document.createElementNS(NS, "rect");
+  bg2.setAttribute("x", 700 - bw / 2); bg2.setAttribute("y", 548);
+  bg2.setAttribute("width", bw); bg2.setAttribute("height", 18);
+  bg2.setAttribute("fill", "#0d1117"); bg2.setAttribute("rx", "3");
+  svg.appendChild(bg2);
   const t = document.createElementNS(NS, "text");
   t.setAttribute("x", 700); t.setAttribute("y", 562);
   t.setAttribute("fill", "#4ade80"); t.setAttribute("font-size", "11");
-  t.setAttribute("text-anchor", "middle"); t.textContent = "命中（不走引擎）";
+  t.setAttribute("text-anchor", "middle"); t.textContent = lbl;
   svg.appendChild(t);
 })(); edge("l1_l2", PATHS.l1_l2, "未命中");
 ["8210", "8211", "8212", "8213"].forEach((e, i) => {
@@ -205,6 +206,24 @@ for (const [id, n] of Object.entries(FNODES)) {
   svg.appendChild(g);
   CNT[id] = c;
 }
+
+// 节点绘制完成后再画连线标签，并加底色矩形保证不被遮挡
+PENDING_LABELS.forEach(({pts, label}) => {
+  const x = (pts[0][0] + pts[1][0]) / 2;
+  const y = (pts[0][1] + pts[1][1]) / 2 - 10;
+  const w = label.length * 12 + 10;
+  const bg = document.createElementNS(NS, "rect");
+  bg.setAttribute("x", x - w / 2); bg.setAttribute("y", y - 12);
+  bg.setAttribute("width", w); bg.setAttribute("height", 16);
+  bg.setAttribute("fill", "#0d1117"); bg.setAttribute("opacity", "0.92");
+  bg.setAttribute("rx", "3");
+  svg.appendChild(bg);
+  const t = document.createElementNS(NS, "text");
+  t.setAttribute("x", x); t.setAttribute("y", y);
+  t.setAttribute("fill", "#8b949e"); t.setAttribute("font-size", "11");
+  t.setAttribute("text-anchor", "middle"); t.textContent = label;
+  svg.appendChild(t);
+});
 
 const dots = [];
 function spawn(name, color, delay) {
