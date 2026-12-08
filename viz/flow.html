@@ -41,7 +41,7 @@ header h1{font-size:15px;margin:0;letter-spacing:.4px}
 .edge{stroke:#2b3440;stroke-width:1.6;fill:none}
 .edge.hot{stroke:#58a6ff;stroke-width:2.4}
 #tip{position:absolute;right:16px;bottom:8px;color:var(--dim);font-size:11px}
-#logwrap{position:absolute;left:12px;top:56px;width:440px;max-height:32%;
+#logwrap{position:absolute;left:12px;top:50px;width:430px;max-height:24%;
   background:#0f141b;border:1px solid #2b3440;border-radius:8px;display:flex;
   flex-direction:column;font-size:11.5px;z-index:9}
 #logbar{display:flex;gap:10px;align-items:center;padding:5px 10px;color:#8b949e;
@@ -79,7 +79,7 @@ header button:disabled{opacity:.45;cursor:default}
 <div id="main">
   <div id="flow"><div id="tip">上：系统数据流（各环节累计）　下：逐请求 DAG（命中 / 引擎 / 跳过）</div></div>
   <div id="cardwrap" class="collapsed">
-    <div id="cardbar"><span id="cardtoggle" style="cursor:pointer">展开 ▲</span><span style="margin-left:10px">逐请求 DAG</span><span style="flex:1"></span></div>
+    <div id="cardbar"><span id="cardtoggle" style="cursor:pointer">展开 ▲</span><span style="margin-left:10px">逐请求 DAG（全部请求）</span><span style="flex:1"></span></div>
     <div id="cards"></div>
   </div>
   <div id="logwrap">
@@ -383,7 +383,12 @@ function handle(ev) {
       const arr = openByQid[q] || []; const p = arr.indexOf(st.key);
       if (p >= 0) arr.splice(p, 1);
     }
-    spawn("eng_done0", "#f59e0b");
+    const used = new Set(Object.values(st.nodes || {})
+      .filter(n => n && n.state === "done" && n.engine).map(n => n.engine));
+    const ORDER = ["8210", "8211", "8212", "8213"];
+    ORDER.forEach((eng, i) => {
+      if (used.has(eng) && PATHS.eng_done[i]) spawn("eng_done" + i, "#f59e0b", i * 80);
+    });
   }
   $("n-arr").textContent = C.arr; $("n-step").textContent = C.step;
   $("n-hit").textContent = C.hit; $("n-disp").textContent = C.disp;
