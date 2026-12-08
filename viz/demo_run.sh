@@ -177,11 +177,13 @@ def load(p, n):
     rows = [json.loads(l) for l in open(os.path.join(ROOT, p), encoding="utf-8") if l.strip()]
     return rows[:n]
 # 普通请求：三种不同指令前缀（tip / solution / plan），让 L2 前缀路由自然分散
-plain = (load("data/datasets/dup_g0.jsonl", 3)
-         + load("data/datasets/colo_tip25_wf25.jsonl", 3)
-         + load("data/datasets/wf4par.jsonl", 11)[8:])
-dup   = load("data/datasets/dup_g05.jsonl", 8)         # 出现两次 → 第二次命中缓存
-par   = load("data/datasets/wf4par.jsonl", 8)          # 并行重复步 → LAS 提前退出
+# 普通请求：4 种前缀各 4 条；其中 wf4par 尾部那组前缀最短，用于观察 L2 兜底路由
+plain = (load("data/datasets/dup_g0.jsonl", 4)
+         + load("data/datasets/colo_tip25_wf25.jsonl", 4)
+         + load("data/datasets/colo_colo_sep.jsonl", 4)
+         + load("data/datasets/wf4par.jsonl", 8)[4:])
+dup   = load("data/datasets/dup_g05.jsonl", 12)         # 出现两次 → 第二次命中缓存
+par   = load("data/datasets/wf4par.jsonl", 16)          # 并行重复步 → LAS 提前退出
 rows = []
 for i, r in enumerate(plain):
     rr = dict(r); rr["tid"] = "plain_%d" % i; rows.append(rr)
@@ -197,7 +199,7 @@ t0 = datetime.datetime(2026, 1, 1)
 with open("/tmp/viz_mixed_trace.csv", "w") as fh:
     fh.write("TIMESTAMP\n")
     for i in range(len(rows)):
-        fh.write((t0 + datetime.timedelta(seconds=i * 0.5)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
+        fh.write((t0 + datetime.timedelta(seconds=i * 0.3)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
 print("[viz] 混合负载: %d 条（普通 %d / 重复 %d / 并行 %d）" % (len(rows), len(plain), len(dup) * 2, len(par)))
 PY
 
