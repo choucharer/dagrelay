@@ -281,7 +281,7 @@ function layersOf(steps) {
 }
 
 function portOf(u) {
-  const m = String(u || "").match(/:(\d{4,5})\s*$/);
+  const m = String(u || "").match(/:(\d{4,5})(?:\/|$)/);
   return m ? m[1] : "";
 }
 
@@ -316,7 +316,7 @@ function cardSVG(st) {
 }
 
 function renderCards() {
-  const keys = Array.from(reqs.keys()).slice(-10).reverse();
+  const keys = Array.from(reqs.keys());
   $("cards").innerHTML = keys.map(k => {
     const st = reqs.get(k);
     const badges = [];
@@ -440,6 +440,10 @@ $("cardtoggle").addEventListener("click", () => {
   w.classList.toggle("collapsed");
   $("cardtoggle").textContent = w.classList.contains("collapsed") ? "展开 ▲" : "收起 ▼";
 });
+if (location.search.indexOf("expand=1") >= 0) {
+  $("cardwrap").classList.remove("collapsed");
+  $("cardtoggle").textContent = "收起 ▼";
+}
 setInterval(tick, 900); tick();
 
 /* 带超时的 GET：任何一次卡住都不会堵死后续轮询 */
@@ -494,7 +498,7 @@ async function statusTick() {
     const d = await getJSON(`/api/status?t=${Date.now()}`, 6000);
     // 首次加载：跳过历史事件，避免一打开就把上一轮流程"回放"一遍
     if (lastEpoch === -1 && d.event_seq !== undefined) {
-      since = d.event_seq;
+      since = (location.search.indexOf("replay=1") >= 0) ? 0 : d.event_seq;
       lastEpoch = d.epoch === undefined ? 0 : d.epoch;
     }
     if (d.epoch !== undefined && d.epoch !== lastEpoch) {

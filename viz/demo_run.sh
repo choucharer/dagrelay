@@ -164,19 +164,30 @@ PY
 DS="$MIX_DS"; TR="$MIX_TR"; REQS=24
 CERES_LAS_EXIT=1
 
-echo "[viz] 跑演示负载: $(basename "$DS") × $REQS"
+echo "[viz] 第一段：重复题（LAS 关 → 展示 L1 命中）"
 rm -f "$VIZ_FILE"
 CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
-CERES_WF_PLAN_MODE=static CERES_LAS_EXIT="${CERES_LAS_EXIT:-1}" \
+CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=0 \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
-BAL_PORT="$BAL_PORT" TAG=Viz MODE=wf \
-DATASET="$DS" TRACE="$TR" REQS="$REQS" CONC=8 MAX_TOKENS=128 \
+BAL_PORT="$BAL_PORT" TAG=VizA MODE=wf \
+DATASET="$ROOT/data/datasets/dup_g05.jsonl" TRACE="$ROOT/data/traces/dup_g05_2tps.csv" \
+REQS=24 CONC=8 MAX_TOKENS=128 \
 CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
-  timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_demo_run.log 2>&1
+  timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_a.log 2>&1
+echo "[viz] A 段完成，累计事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条"
 
-n=$(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0)
-echo "[viz] 完成，事件 $n 条 → $VIZ_FILE"
+echo "[viz] 第二段：并行重复步题（LAS 开 → 展示提前退出）"
+CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
+CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
+CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=1 \
+BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
+BAL_PORT="$BAL_PORT" TAG=VizB MODE=wf \
+DATASET="$ROOT/data/datasets/wf4par.jsonl" TRACE="$ROOT/data/traces/wf4par_4tps.csv" \
+REQS=24 CONC=8 MAX_TOKENS=128 \
+CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
+  timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_b.log 2>&1
+echo "[viz] B 段完成，累计事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条"
 
 if [ "$RELEASE" = "1" ]; then
   echo "[viz] 演示数据已全部产生，等待页面播放完成（10s）再释放引擎..."
