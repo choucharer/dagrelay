@@ -83,6 +83,11 @@ def dispatch(qid, sid, engine, dt, ctok):
           dt=round(float(dt or 0), 4), ctok=int(ctok or 0))
 
 
+def las_judge(qid, sid, decided):
+    """记录一次 LAS 判定（decided=True 表示判定通过、随后会提前退出）。"""
+    _emit("las_judge", qid=qid, sid=sid, decided=bool(decided))
+
+
 def las_exit(qid, sid, skipped):
     _emit("las_exit", qid=str(qid), sid=str(sid), skipped=[str(x) for x in skipped])
 

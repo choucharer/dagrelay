@@ -332,8 +332,8 @@ function renderCards() {
 
 /* ============== 事件处理 ============== */
 const C = {arr: 0, step: 0, hit: 0, disp: 0, cut: 0, end: 0};
-const CNTKEY = {arr: "arr", step: "dag", hit: "l1", disp: "l2", cut: "las", end: "done"};
-const CNT2 = {cut: "cut"};   // 同一事件还要更新"提前退出"节点
+const CNTKEY = {arr: "arr", step: "dag", hit: "l1", disp: "l2", judge: "las", exit: "cut", end: "done"};
+
 let nEv = 0;
 function bump(k) {
   C[k] = (C[k] || 0) + 1;
@@ -368,8 +368,10 @@ function handle(ev) {
     const idx = ["8210", "8211", "8212", "8213"].indexOf(String(ev.engine));
     spawn("l1_l2", "#8b949e");
     if (idx >= 0) spawn("l2_eng" + idx, ENGC[ev.engine] || "#f59e0b", 260);
+  } else if (ev.kind === "las_judge") {
+    bump("judge");
   } else if (ev.kind === "las_exit") {
-    bump("cut"); const st = curOf(q);
+    bump("exit"); const st = curOf(q);
     if (st) { st.cut = (ev.skipped || []).length; (ev.skipped || []).forEach(s => st.nodes[s] = {state: "skip"}); }
     spawn("las_cut", "#fbbf24"); setTimeout(() => spawn("cut_done", "#fbbf24"), 320);
   } else if (ev.kind === "req_end") {

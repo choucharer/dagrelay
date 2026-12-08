@@ -623,7 +623,14 @@ def main():
                         _LAS_LAT.append(max(1e-3, time.time() - _pt0))
                         _LAS_STAT["n"] += 1
                     _rem_pair = len(steps) - len(done)
-                    if _rem_pair > 0 and _las_gate(_txt0, steps[_sid0].get("kind"), base_q, a.balancer):
+                    _dec_pair = bool(_rem_pair > 0 and _las_gate(
+                        _txt0, steps[_sid0].get("kind"), base_q, a.balancer))
+                    if _viz is not None and _viz.enabled():
+                        try:
+                            _viz.las_judge(str(r.get("tid") or r.get("qid")), _sid0, _dec_pair)
+                        except Exception:
+                            pass
+                    if _dec_pair:
                         _las_final = _txt0
                         _LAS_TRIG["gate_pass"] += 1
                         with lock:
@@ -666,7 +673,13 @@ def main():
                 _rem_now = len(steps) - len(done)
                 _kind_now = steps[ready[0]].get("kind")
                 if _kind_now in ("solve", "vote") and _rem_now > 0:
-                    if _las_gate(outs.get(ready[0], ""), _kind_now, base_q, a.balancer):
+                    _dec_one = bool(_las_gate(outs.get(ready[0], ""), _kind_now, base_q, a.balancer))
+                    if _viz is not None and _viz.enabled():
+                        try:
+                            _viz.las_judge(str(r.get("tid") or r.get("qid")), ready[0], _dec_one)
+                        except Exception:
+                            pass
+                    if _dec_one:
                         _las_final = outs.get(ready[0], "")
                         with lock:
                             _LAS_STAT["exit"] += 1
