@@ -62,8 +62,9 @@ header button:disabled{opacity:.45;cursor:default}
   <span class="k">引擎<b id="n-eng">0/4</b></span>
   <span class="k" id="ctl-state">空闲</span><span class="k" id="ctl-timer"></span>
   <span style="display:flex;gap:6px;margin-left:10px">
-    <button id="btn-demo" title="起引擎并跑一轮演示，结束后自动释放引擎">▶ 启动并演示</button>
-    <button id="btn-loop" title="循环跑演示">⟳ 循环</button>
+    <button id="btn-eng" title="只启动引擎，等待全部就绪">① 启动引擎</button>
+    <button id="btn-demo" title="引擎就绪后派发一轮请求（结束后自动释放）">② 派发请求</button>
+    <button id="btn-loop" title="反复派发请求">⟳ 循环</button>
     <button id="btn-stop" title="停止引擎与派发器，释放 GPU">■ 释放</button>
   </span>
 </header>
@@ -375,10 +376,11 @@ async function getJSON(url, ms) {
 }
 
 /* ===== 控制条：启动 / 循环 / 释放 ===== */
-const B = {demo: $("btn-demo"), loop: $("btn-loop"), stop: $("btn-stop")};
+const B = {eng: $("btn-eng"), demo: $("btn-demo"), loop: $("btn-loop"), stop: $("btn-stop")};
 const ST = $("ctl-state");
+let engReady = 0;
 function setBusy(b, text) {
-  B.demo.disabled = b; B.loop.disabled = b;
+  B.eng.disabled = b; B.demo.disabled = b || engReady < 4; B.loop.disabled = b || engReady < 4;
   ST.textContent = text || (b ? "运行中…" : "空闲");
   ST.style.color = b ? "#fbbf24" : "#8b949e";
 }
@@ -386,11 +388,17 @@ async function call(p) {
   try { const r = await fetch(p, {method: "POST"}); return await r.json(); }
   catch (e) { return {ok: false, msg: "请求失败"}; }
 }
-B.demo.addEventListener("click", async () => {
-  addLog("点击【启动并演示】：冷启动 4 个引擎约 3 分钟，请耐心等待（日志会逐行更新）");
-  setBusy(true, "启动引擎并演示…");
-  const r = await ctrl("/api/demo?mode=once");
+B.eng.addEventListener("click", async () => {
+  addLog("点击【启动引擎】：冷启动 4 个引擎约 3 分钟，日志会逐行更新");
+  setBusy(true, "启动引擎中…");
+  const r = await ctrl("/api/engines");
   if (!r.ok) setBusy(false, r.msg || "启动失败");
+});
+B.demo.addEventListener("click", async () => {
+  addLog("点击【派发请求】");
+  setBusy(true, "派发中…");
+  const r = await ctrl("/api/demo?mode=once");
+  if (!r.ok) setBusy(false, r.msg || "派发失败");
 });
 B.loop.addEventListener("click", async () => {
   setBusy(true, "循环演示中…");
@@ -408,7 +416,10 @@ async function statusTick() {
   try {
     const d = await getJSON(`/api/status?t=${Date.now()}`, 6000);
     const eng = d.engines || 0;
+    engReady = eng;
     $("n-eng").textContent = eng + "/4";
+    B.demo.disabled = d.busy || eng < 4;
+    B.loop.disabled = d.busy || eng < 4;
     if (eng !== lastEng) {
       if (lastEng >= 0) addLog("引擎就绪 " + eng + "/4", eng === 4 ? "ok" : "warn");
       lastEng = eng;
