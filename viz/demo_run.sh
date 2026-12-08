@@ -177,7 +177,7 @@ CERES_LAS_EXIT=1
 echo "[viz] 第一段：重复题（LAS 关 → 展示 L1 命中）"
 head -$((REQS + 1)) "$ROOT/data/traces/dup_g05_2tps.csv" > /tmp/viz_trace_a.csv
 rm -f "$VIZ_FILE"
-CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
+CERES_VIZ=1 CERES_VIZ_FILE=/tmp/viz_seg_a.ndjson \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
 CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=0 \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
@@ -186,11 +186,11 @@ DATASET="$ROOT/data/datasets/dup_g05.jsonl" TRACE=/tmp/viz_trace_a.csv \
 REQS=24 CONC=8 MAX_TOKENS=128 \
 CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
   timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_a.log 2>&1
-echo "[viz] A 段完成，累计事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条"
+echo "[viz] A 段完成，事件 $(wc -l < /tmp/viz_seg_a.ndjson 2>/dev/null || echo 0) 条"
 
 echo "[viz] 第二段：并行重复步题（LAS 开 → 展示提前退出）"
 head -$((REQS + 1)) "$ROOT/data/traces/wf4par_4tps.csv" > /tmp/viz_trace_b.csv
-CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
+CERES_VIZ=1 CERES_VIZ_FILE=/tmp/viz_seg_b.ndjson \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
 CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=1 \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
@@ -199,11 +199,11 @@ DATASET="$ROOT/data/datasets/wf4par.jsonl" TRACE=/tmp/viz_trace_b.csv \
 REQS=24 CONC=8 MAX_TOKENS=128 \
 CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
   timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_b.log 2>&1
-echo "[viz] B 段完成，累计事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条"
+echo "[viz] B 段完成，事件 $(wc -l < /tmp/viz_seg_b.ndjson 2>/dev/null || echo 0) 条"
 
 echo "[viz] 第三段：普通请求（LAS 关 + 缓存关 → 不命中、不提前退出）"
 head -$((REQS + 1)) "$ROOT/data/traces/dup_g05_2tps.csv" > /tmp/viz_trace_c.csv
-CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
+CERES_VIZ=1 CERES_VIZ_FILE=/tmp/viz_seg_c.ndjson \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=0 CERES_STEP_KEY=0 CERES_WF_SKEY=0 \
 CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=0 \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
@@ -212,7 +212,14 @@ DATASET="$ROOT/data/datasets/dup_g05.jsonl" TRACE=/tmp/viz_trace_c.csv \
 REQS=24 CONC=8 MAX_TOKENS=128 \
 CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
   timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_c.log 2>&1
-echo "[viz] C 段完成，累计事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条"
+echo "[viz] C 段完成，事件 $(wc -l < /tmp/viz_seg_c.ndjson 2>/dev/null || echo 0) 条"
+# 三段事件拼接为主文件（各段独立文件，避免新进程把前一段覆盖）
+rm -f "$VIZ_FILE"
+touch "$VIZ_FILE"
+for f in /tmp/viz_seg_a.ndjson /tmp/viz_seg_b.ndjson /tmp/viz_seg_c.ndjson; do
+  [ -f "$f" ] && cat "$f" >> "$VIZ_FILE"
+done
+echo "[viz] 合并完成，总事件 $(wc -l < "$VIZ_FILE") 条"
 
 if [ "$RELEASE" = "1" ]; then
   echo "[viz] 演示数据已全部产生，等待页面播放完成（10s）再释放引擎..."
