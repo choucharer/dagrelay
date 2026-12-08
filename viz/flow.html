@@ -60,7 +60,7 @@ header button:disabled{opacity:.45;cursor:default}
   <span class="k">完成<b id="n-end">0</b></span>
   <span class="k" style="margin-left:auto">事件<b id="n-ev">0</b></span>
   <span class="k">引擎<b id="n-eng">0/4</b></span>
-  <span class="k" id="ctl-state">空闲</span>
+  <span class="k" id="ctl-state">空闲</span><span class="k" id="ctl-timer"></span>
   <span style="display:flex;gap:6px;margin-left:10px">
     <button id="btn-demo" title="起引擎并跑一轮演示，结束后自动释放引擎">▶ 启动并演示</button>
     <button id="btn-loop" title="循环跑演示">⟳ 循环</button>
@@ -351,6 +351,7 @@ async function call(p) {
   catch (e) { return {ok: false, msg: "请求失败"}; }
 }
 B.demo.addEventListener("click", async () => {
+  addLog("点击【启动并演示】：冷启动 4 个引擎约 3 分钟，请耐心等待（日志会逐行更新）");
   setBusy(true, "启动引擎并演示…");
   const r = await call("/api/demo?mode=once");
   if (!r.ok) setBusy(false, r.msg || "启动失败");
@@ -366,16 +367,32 @@ B.stop.addEventListener("click", async () => {
   ST.textContent = r.msg || "已释放";
   setBusy(false, r.msg || "已释放");
 });
+let lastEng = -1, busySince = 0;
 async function statusTick() {
   try {
     const r = await fetch(`/api/status?t=${Date.now()}`);
     const d = await r.json();
-    $("n-eng").textContent = (d.engines || 0) + "/4";
-    if (d.busy) setBusy(true, "运行中…");
-    else if (ST.textContent === "运行中…" || ST.textContent.indexOf("启动") === 0) {
-      setBusy(false, d.last === "done" ? "已完成（引擎已释放）" : "空闲");
+    const eng = d.engines || 0;
+    $("n-eng").textContent = eng + "/4";
+    if (eng !== lastEng) {
+      if (lastEng >= 0) addLog("引擎就绪 " + eng + "/4", eng === 4 ? "ok" : "warn");
+      lastEng = eng;
     }
-  } catch (e) { /* ignore */ }
+    if (d.busy) {
+      if (!busySince) busySince = Date.now();
+      const sec = Math.floor((Date.now() - busySince) / 1000);
+      setBusy(true, "运行中…");
+      $("ctl-timer").textContent = "  " + sec + "s";
+    } else {
+      busySince = 0;
+      $("ctl-timer").textContent = "";
+      if (ST.textContent === "运行中…" || ST.textContent.indexOf("启动") === 0) {
+        setBusy(false, d.last === "done" ? "已完成（引擎已释放）" : "空闲");
+      }
+    }
+  } catch (e) {
+    $("ctl-timer").textContent = "";
+  }
 }
 setInterval(statusTick, 2500); statusTick();
 

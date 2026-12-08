@@ -149,6 +149,41 @@ def remote_run(cmd, timeout=1800):
         cli.close()
 
 
+def remote_stream(cmd, timeout=3600):
+    """在实验机上执行命令，逐行产出输出（用于页面实时日志）。"""
+    host = os.environ.get("CERES_VIZ_HOST", "")
+    port = int(os.environ.get("CERES_VIZ_PORT", "22"))
+    user = os.environ.get("CERES_VIZ_USER", "")
+    pw = os.environ.get("CERES_VIZ_PW", "")
+    cli = paramiko.SSHClient()
+    cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    cli.connect(host, port=port, username=user, password=pw, timeout=10,
+                banner_timeout=10, auth_timeout=10, allow_agent=False, look_for_keys=False)
+    try:
+        chan = cli.get_transport().open_session()
+        chan.settimeout(60)
+        chan.exec_command(cmd)
+        buf = b""
+        while True:
+            try:
+                data = chan.recv(4096)
+            except Exception:  # noqa: BLE001  （超时/通道关闭）
+                break
+            if not data:
+                break
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                yield line.decode("utf-8", "replace").rstrip()
+        if buf:
+            yield buf.decode("utf-8", "replace").rstrip()
+    finally:
+        try:
+            cli.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def remote_demo(mode):
     """后台跑一轮演示；mode=once 时结束后自动释放引擎。"""
     CONTROL["busy"] = True
@@ -159,12 +194,15 @@ def remote_demo(mode):
     try:
         cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
         log("执行远端命令：%s" % cmd)
-        out = remote_run(cmd)
-        CONTROL["log"] = out[-4000:]
-        for line in (out or "").splitlines():
+        lines = []
+        for line in remote_stream(cmd):
             line = line.strip()
-            if line.startswith("[viz]"):
-                log(line)
+            if not line:
+                continue
+            lines.append(line)
+            log(line)
+        out = "\n".join(lines)
+        CONTROL["log"] = out[-4000:]
         if mode == "once" and "完成，事件" in (out or ""):
             log("演示完成，引擎已自动释放", "ok")
             CONTROL["last"] = "done"
