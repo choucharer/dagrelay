@@ -20,12 +20,14 @@ cd "$ROOT" || exit 1
 
 MODE="full"
 RELEASE=0
+WITH_LAS=0
 ARGS=()
 for a in "$@"; do
   case "$a" in
     --engines-only) MODE="engines" ;;
     --demo-only)    MODE="demo" ;;
     --release|-r)   RELEASE=1 ;;
+    --with-las)     WITH_LAS=1 ;;
     --stop)         MODE="stop" ;;
     *)              ARGS+=("$a") ;;
   esac
@@ -147,6 +149,20 @@ CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
 
 n=$(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0)
 echo "[viz] 完成，事件 $n 条 → $VIZ_FILE"
+
+if [ "$WITH_LAS" = "1" ]; then
+  echo "[viz] ===== 第二轮：LAS 提前退出演示（wf4par，含并行重复步）====="
+  CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
+  CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
+  CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=1 \
+  BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
+  BAL_PORT="$BAL_PORT" TAG=VizLas MODE=wf \
+  DATASET="$ROOT/data/datasets/wf4par.jsonl" TRACE="$ROOT/data/traces/wf4par_4tps.csv" \
+  REQS=24 CONC=8 MAX_TOKENS=128 \
+  CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
+    timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_las_run.log 2>&1
+  echo "[viz] LAS 轮完成，事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条"
+fi
 
 if [ "$RELEASE" = "1" ]; then
   stop_all
