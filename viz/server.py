@@ -97,6 +97,8 @@ def fetch_events():
 
 CONTROL = {"busy": False, "last": "", "mode": "", "step": ""}
 STATUS = {"engines": 0, "updated": 0.0}
+EVENTS = {"items": [], "seq": 0, "updated": 0.0}
+_EV_LOCK = threading.Lock()
 LOG = []
 _LOG_LOCK = threading.Lock()
 _LOG_MAX = 500
@@ -112,6 +114,20 @@ def log(msg, level="info"):
                 del LOG[: len(LOG) - _LOG_MAX]
     except Exception:  # noqa: BLE001
         pass
+
+
+def events_loop():
+    """后台每秒把远端事件文件同步到内存，/events 只读内存、永不阻塞。"""
+    while True:
+        try:
+            items = fetch_events()
+            with _EV_LOCK:
+                EVENTS["items"] = items
+                EVENTS["seq"] = len(items)
+                EVENTS["updated"] = time.time()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(1.0)
 
 
 def status_loop():
@@ -463,8 +479,9 @@ class Handler(BaseHTTPRequestHandler):
                 since = int(qs.get("since", ["0"])[0])
             except ValueError:
                 since = 0
-            events = fetch_events()
-            body = json.dumps({"events": [e for e in events if e.get("seq", 0) > since]},
+            with _EV_LOCK:
+                cached = list(EVENTS["items"])
+            body = json.dumps({"events": [e for e in cached if e.get("seq", 0) > since]},
                               ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/status":
@@ -530,6 +547,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     bind = os.environ.get("CERES_VIZ_BIND", "0.0.0.0")
     threading.Thread(target=status_loop, daemon=True).start()
+    threading.Thread(target=events_loop, daemon=True).start()
     log("视图服务启动，监听 %s:%d" % (bind, LOCAL_PORT))
     srv = ThreadingHTTPServer((bind, LOCAL_PORT), Handler)
     print("可视化服务已启动: 监听 %s:%d（本机 http://127.0.0.1:%d）"
