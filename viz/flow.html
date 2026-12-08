@@ -353,17 +353,17 @@ async function call(p) {
 B.demo.addEventListener("click", async () => {
   addLog("点击【启动并演示】：冷启动 4 个引擎约 3 分钟，请耐心等待（日志会逐行更新）");
   setBusy(true, "启动引擎并演示…");
-  const r = await call("/api/demo?mode=once");
+  const r = await ctrl("/api/demo?mode=once");
   if (!r.ok) setBusy(false, r.msg || "启动失败");
 });
 B.loop.addEventListener("click", async () => {
   setBusy(true, "循环演示中…");
-  const r = await call("/api/demo?mode=loop");
+  const r = await ctrl("/api/demo?mode=loop");
   if (!r.ok) setBusy(false, r.msg || "启动失败");
 });
 B.stop.addEventListener("click", async () => {
   setBusy(false, "正在释放…");
-  const r = await call("/api/stop");
+  const r = await ctrl("/api/stop");
   ST.textContent = r.msg || "已释放";
   setBusy(false, r.msg || "已释放");
 });
@@ -436,19 +436,28 @@ setInterval(logTick, 1200); logTick();
 addLog("页面已加载，等待指令。点【启动并演示】开始。");
 
 /* 前端动作也写进日志，失败时能看出卡在哪一步 */
-const _origCall = call;
-call = async function (p) {
-  const t0 = performance.now();
+/* 控制请求统一走 GET（带超时与自动重试），避免 POST 在某些环境下被挂起 */
+async function ctrl(p) {
   addLog("请求 " + p);
-  try {
-    const r = await _origCall(p);
-    addLog("响应 " + JSON.stringify(r), r && r.ok ? "ok" : "warn");
-    return r;
-  } catch (err) {
-    addLog("请求失败 " + p + " — " + err, "error");
-    return {ok: false, msg: String(err)};
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 20000);
+    try {
+      const r = await fetch(p + (p.indexOf("?") >= 0 ? "&" : "?") + "t=" + Date.now(),
+                            {method: "GET", signal: ac.signal, cache: "no-store"});
+      clearTimeout(timer);
+      const j = await r.json();
+      addLog("响应 " + JSON.stringify(j), j && j.ok ? "ok" : "warn");
+      return j;
+    } catch (err) {
+      clearTimeout(timer);
+      addLog("第 " + attempt + " 次请求失败：" + err, "warn");
+      await new Promise(r => setTimeout(r, 600));
+    }
   }
-};
+  addLog("请求多次失败，请刷新页面", "error");
+  return {ok: false, msg: "请求失败"};
+}
 </script>
 </body>
 </html>
