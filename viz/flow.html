@@ -511,21 +511,22 @@ async function statusTick() {
   try {
     const d = await getJSON(`/api/status?t=${Date.now()}`, 6000);
     // 首次加载：跳过历史事件，避免一打开就把上一轮流程"回放"一遍
-    if (lastEpoch === -1 && d.event_seq !== undefined) {
-      since = (location.search.indexOf("replay=1") >= 0) ? 0 : d.event_seq;
+    // 首次加载：只记录基线游标，既不重放历史、也不清零
+    if (lastEpoch === -1) {
       lastEpoch = d.epoch === undefined ? 0 : d.epoch;
-    }
-    if (d.run !== undefined && d.run !== lastRun) {
+      lastRun = d.run === undefined ? 0 : d.run;
+      const _replay = location.search.indexOf("replay=1") >= 0;
+      since = _replay ? 0 : (d.event_seq || 0);
+    } else if (d.run !== undefined && d.run !== lastRun) {
       // 真正的新一轮（重新派发）：清零并从头播放
       lastRun = d.run;
-      if (lastEpoch !== -1) resetAll("新一轮");
+      resetAll("新一轮");
       since = 0;
     } else if (d.epoch !== undefined && d.epoch !== lastEpoch) {
-      // 仅 epoch 变化（例如【释放】）：清零但跳过历史，不再重放
-      if (lastEpoch !== -1) resetAll("已停止");
+      // 仅 epoch 变化（例如【释放】）：清零但跳过历史，不重放
+      resetAll("已停止");
       since = d.event_seq !== undefined ? d.event_seq : 0;
     }
-    lastEpoch = d.epoch === undefined ? lastEpoch : d.epoch;
     const eng = d.engines || 0;
     engReady = eng;
     $("n-eng").textContent = eng + "/4";
