@@ -414,6 +414,7 @@ function resetAll(reason) {
   reqs.clear();
   Object.keys(openByQid).forEach(k => delete openByQid[k]);
   reqSeq = 0; since = 0; lastEng = -1;
+  QUEUE.length = 0;
   ["n-arr", "n-step", "n-hit", "n-disp", "n-cut", "n-end"].forEach(id => { $(id).textContent = "0"; });
   $("cardcount").textContent = "逐请求 DAG（全部请求）";
   renderCards();
@@ -426,12 +427,11 @@ async function tick() {
   tickBusy = true;
   try {
     const data = await getJSON(`/events?since=${since}&t=${Date.now()}`, 5000);
-    (data.events || []).forEach(ev => {
-      if (ev.seq <= since) return;
-      since = ev.seq; nEv++; $("n-ev").textContent = nEv;
-      if (ev.kind !== "error") handle(ev);
-    });
-    renderCards();
+    const incoming = data.events || [];
+    if (incoming.length) {
+      since += incoming.length;
+      for (const ev of incoming) QUEUE.push(ev);
+    }
   } catch (e) { /* 断线重试 */ }
   finally { tickBusy = false; }
 }
@@ -444,6 +444,18 @@ if (location.search.indexOf("expand=1") >= 0) {
   $("cardwrap").classList.remove("collapsed");
   $("cardtoggle").textContent = "收起 ▼";
 }
+/* ===== 事件放映队列：拉取到的事件按节奏播放，形成持续的流动感 ===== */
+const QUEUE = [];
+const PLAY_MS = 55;            // 每 55ms 播一条事件
+function playOne() {
+  const ev = QUEUE.shift();
+  if (!ev) { renderCards(); return; }
+  nEv++; $("n-ev").textContent = nEv;
+  if (ev.kind !== "error") handle(ev);
+  if (QUEUE.length % 4 === 0) renderCards();
+}
+setInterval(playOne, PLAY_MS);
+
 setInterval(tick, 900); tick();
 
 /* 带超时的 GET：任何一次卡住都不会堵死后续轮询 */
