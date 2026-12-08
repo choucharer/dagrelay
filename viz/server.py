@@ -97,7 +97,7 @@ def fetch_events():
 
 CONTROL = {"busy": False, "last": "", "mode": "", "step": "", "stop": False, "gen": 0}
 STATUS = {"engines": 0, "updated": 0.0, "epoch": 0}
-EVENTS = {"items": [], "seq": 0, "updated": 0.0}
+EVENTS = {"items": [], "seq": 0, "updated": 0.0, "run": 0}
 _EV_LOCK = threading.Lock()
 LOG = []
 _LOG_LOCK = threading.Lock()
@@ -252,6 +252,7 @@ def remote_demo(mode):
     STATUS["epoch"] = STATUS.get("epoch", 0) + 1
     with _EV_LOCK:
         EVENTS["items"] = []
+        EVENTS["run"] = EVENTS.get("run", 0) + 1
     log("开始：派发请求（引擎需已就绪）")
     try:
         rounds = 0
@@ -541,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/status":
             body = json.dumps({"engines": STATUS["engines"], "busy": CONTROL["busy"],
                                "last": CONTROL["last"], "epoch": STATUS.get("epoch", 0),
-                               "event_seq": EVENTS["seq"],
+                               "event_seq": EVENTS["seq"], "run": EVENTS.get("run", 0),
                                "updated": int(time.time() - STATUS["updated"])
                                if STATUS["updated"] else -1},
                               ensure_ascii=False).encode("utf-8")

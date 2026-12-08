@@ -408,6 +408,7 @@ function handle(ev) {
 
 let since = -1;   // -1 = 等 status 初始化游标
 let lastEpoch = -1;
+let lastRun = -1;
 
 function resetAll(reason) {
   Object.keys(C).forEach(k => { C[k] = 0; });
@@ -514,11 +515,17 @@ async function statusTick() {
       since = (location.search.indexOf("replay=1") >= 0) ? 0 : d.event_seq;
       lastEpoch = d.epoch === undefined ? 0 : d.epoch;
     }
-    if (d.epoch !== undefined && d.epoch !== lastEpoch) {
+    if (d.run !== undefined && d.run !== lastRun) {
+      // 真正的新一轮（重新派发）：清零并从头播放
+      lastRun = d.run;
       if (lastEpoch !== -1) resetAll("新一轮");
-      lastEpoch = d.epoch;
       since = 0;
+    } else if (d.epoch !== undefined && d.epoch !== lastEpoch) {
+      // 仅 epoch 变化（例如【释放】）：清零但跳过历史，不再重放
+      if (lastEpoch !== -1) resetAll("已停止");
+      since = d.event_seq !== undefined ? d.event_seq : 0;
     }
+    lastEpoch = d.epoch === undefined ? lastEpoch : d.epoch;
     const eng = d.engines || 0;
     engReady = eng;
     $("n-eng").textContent = eng + "/4";
