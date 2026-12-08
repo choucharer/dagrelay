@@ -161,29 +161,30 @@ with open("/tmp/viz_mixed_4tps.csv", "w") as fh:
         fh.write((t0 + datetime.timedelta(seconds=i * 0.25)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
 print("[viz] 混合负载: %d 条（种子 %d + 重复 %d + 并行 %d）" % (len(rows), len(dup), len(dup), len(las)))
 PY
-DS="$MIX_DS"; TR="$MIX_TR"; REQS=24
 CERES_LAS_EXIT=1
 
 echo "[viz] 第一段：重复题（LAS 关 → 展示 L1 命中）"
+head -$((REQS + 1)) "$ROOT/data/traces/dup_g05_2tps.csv" > /tmp/viz_trace_a.csv
 rm -f "$VIZ_FILE"
 CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
 CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=0 \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
 BAL_PORT="$BAL_PORT" TAG=VizA MODE=wf \
-DATASET="$ROOT/data/datasets/dup_g05.jsonl" TRACE="$ROOT/data/traces/dup_g05_2tps.csv" \
+DATASET="$ROOT/data/datasets/dup_g05.jsonl" TRACE=/tmp/viz_trace_a.csv \
 REQS=24 CONC=8 MAX_TOKENS=128 \
 CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
   timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_a.log 2>&1
 echo "[viz] A 段完成，累计事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条"
 
 echo "[viz] 第二段：并行重复步题（LAS 开 → 展示提前退出）"
+head -$((REQS + 1)) "$ROOT/data/traces/wf4par_4tps.csv" > /tmp/viz_trace_b.csv
 CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
 CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=1 \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
 BAL_PORT="$BAL_PORT" TAG=VizB MODE=wf \
-DATASET="$ROOT/data/datasets/wf4par.jsonl" TRACE="$ROOT/data/traces/wf4par_4tps.csv" \
+DATASET="$ROOT/data/datasets/wf4par.jsonl" TRACE=/tmp/viz_trace_b.csv \
 REQS=24 CONC=8 MAX_TOKENS=128 \
 CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
   timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_b.log 2>&1
