@@ -339,8 +339,6 @@ function bump(k) {
   C[k] = (C[k] || 0) + 1;
   const node = CNTKEY[k] || k;
   if (CNT[node]) CNT[node].textContent = C[k];
-  const n2 = CNT2[k];
-  if (n2 && CNT[n2]) CNT[n2].textContent = C[k];
 }
 function curOf(q) { const a = openByQid[q] || []; return a.length ? reqs.get(a[a.length - 1]) : null; }
 
@@ -360,10 +358,10 @@ function handle(ev) {
   } else if (ev.kind === "dispatch") {
     bump("disp");
     const st = curOf(q);
+    bump("eng" + ev.engine);
     if (st) {
       st.dispatched++;
       st.nodes[ev.sid] = {state: "done", engine: ev.engine, ms: Math.round((ev.dt || 0) * 1000)};
-      bump("eng" + ev.engine);
     }
     const idx = ["8210", "8211", "8212", "8213"].indexOf(String(ev.engine));
     spawn("l1_l2", "#8b949e");
@@ -376,11 +374,12 @@ function handle(ev) {
     spawn("las_cut", "#fbbf24"); setTimeout(() => spawn("cut_done", "#fbbf24"), 320);
   } else if (ev.kind === "req_end") {
     bump("end");
+    const _hits = ev.cache_hit || 0;
+    if (_hits) { C.hit += _hits; CNT.l1.textContent = C.hit; spawn("l1_hit", "#22c55e"); }
     const st = curOf(q);
     if (st) {
       st.done = true; st.duration = ev.duration; st.calls = ev.calls;
       st.hit = ev.cache_hit || 0;
-      if (st.hit) { C.hit += st.hit; CNT.l1.textContent = C.hit; spawn("l1_hit", "#22c55e"); }
       Object.entries(ev.steps || {}).forEach(([sid, info]) => {
         const n = st.nodes[sid] || {};
         if (n.state !== "skip") st.nodes[sid] = {state: info.url ? "done" : "hit",
@@ -395,7 +394,7 @@ function handle(ev) {
       const arr = openByQid[q] || []; const p = arr.indexOf(st.key);
       if (p >= 0) arr.splice(p, 1);
     }
-    const used = new Set(Object.values(st.nodes || {})
+    const used = new Set(Object.values((st && st.nodes) || {})
       .filter(n => n && n.state === "done" && n.engine)
       .map(n => portOf(n.engine) || n.engine));
     const ORDER = ["8210", "8211", "8212", "8213"];
