@@ -79,7 +79,7 @@ header button:disabled{opacity:.45;cursor:default}
 <div id="main">
   <div id="flow"><div id="tip">上：系统数据流（各环节累计）　下：逐请求 DAG（命中 / 引擎 / 跳过）</div></div>
   <div id="cardwrap" class="collapsed">
-    <div id="cardbar"><span id="cardtoggle" style="cursor:pointer">展开 ▲</span><span style="margin-left:10px">逐请求 DAG（全部请求）</span><span style="flex:1"></span></div>
+    <div id="cardbar"><span id="cardtoggle" style="cursor:pointer">展开 ▲</span><span style="margin-left:10px" id="cardcount">逐请求 DAG（全部请求）</span><span style="flex:1"></span></div>
     <div id="cards"></div>
   </div>
   <div id="logwrap">
@@ -277,6 +277,11 @@ function layersOf(steps) {
   return out;
 }
 
+function portOf(u) {
+  const m = String(u || "").match(/:(\d{4,5})\s*$/);
+  return m ? m[1] : "";
+}
+
 function cardSVG(st) {
   const NW = 92, NH = 30, GX = 34, GY = 10;
   const layers = st.layers;
@@ -294,8 +299,9 @@ function cardSVG(st) {
     const p = pos[x.sid], n = st.nodes[x.sid] || {};
     let fill = "#1c232c", stroke = "#39424f", lab = x.sid, sub = "";
     if (n.state === "hit") { fill = "rgba(34,197,94,.18)"; stroke = "#22c55e"; sub = "L1 命中"; }
-    else if (n.state === "done") { stroke = ENGC[n.engine] || "#f59e0b"; fill = "rgba(245,158,11,.12)";
-                                   sub = ":" + (n.engine || "?") + (n.ms ? " " + n.ms + "ms" : ""); }
+    else if (n.state === "done") { const pe = portOf(n.engine) || n.engine || "?";
+                                   stroke = ENGC[pe] || "#f59e0b"; fill = "rgba(245,158,11,.12)";
+                                   sub = ":" + pe + (n.ms ? " " + n.ms + "ms" : ""); }
     else if (n.state === "skip") { fill = "rgba(148,163,184,.08)"; stroke = "#64748b"; lab = x.sid + "✕"; sub = n.reason || "跳过"; }
     else if (n.state === "run") { fill = "rgba(59,130,246,.16)"; stroke = "#3b82f6"; sub = "运行中"; }
     s += `<g class="node"><rect x="${p.x}" y="${p.y}" width="${NW}" height="${NH}"
@@ -372,7 +378,7 @@ function handle(ev) {
       Object.entries(ev.steps || {}).forEach(([sid, info]) => {
         const n = st.nodes[sid] || {};
         if (n.state !== "skip") st.nodes[sid] = {state: info.url ? "done" : "hit",
-                                                engine: info.url, ms: n.ms};
+                                                engine: portOf(info.url) || info.url, ms: n.ms};
       });
       st.steps.forEach(x => {
         const n = st.nodes[x.sid] || {};
@@ -384,7 +390,8 @@ function handle(ev) {
       if (p >= 0) arr.splice(p, 1);
     }
     const used = new Set(Object.values(st.nodes || {})
-      .filter(n => n && n.state === "done" && n.engine).map(n => n.engine));
+      .filter(n => n && n.state === "done" && n.engine)
+      .map(n => portOf(n.engine) || n.engine));
     const ORDER = ["8210", "8211", "8212", "8213"];
     ORDER.forEach((eng, i) => {
       if (used.has(eng) && PATHS.eng_done[i]) spawn("eng_done" + i, "#f59e0b", i * 80);
@@ -405,6 +412,7 @@ function resetAll(reason) {
   Object.keys(openByQid).forEach(k => delete openByQid[k]);
   reqSeq = 0; since = 0; lastEng = -1;
   ["n-arr", "n-step", "n-hit", "n-disp", "n-cut", "n-end"].forEach(id => { $(id).textContent = "0"; });
+  $("cardcount").textContent = "逐请求 DAG（全部请求）";
   renderCards();
   addLog("已清零（" + (reason || "新一轮") + "）", "ok");
 }
