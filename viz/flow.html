@@ -324,10 +324,12 @@ function handle(ev) {
 }
 
 let since = 0;
+let tickBusy = false;
 async function tick() {
+  if (tickBusy) return;
+  tickBusy = true;
   try {
-    const r = await fetch(`/events?since=${since}&t=${Date.now()}`);
-    const data = await r.json();
+    const data = await getJSON(`/events?since=${since}&t=${Date.now()}`, 5000);
     (data.events || []).forEach(ev => {
       if (ev.seq <= since) return;
       since = ev.seq; nEv++; $("n-ev").textContent = nEv;
@@ -335,8 +337,19 @@ async function tick() {
     });
     renderCards();
   } catch (e) { /* 断线重试 */ }
+  finally { tickBusy = false; }
 }
-setInterval(tick, 700); tick();
+setInterval(tick, 900); tick();
+
+/* 带超时的 GET：任何一次卡住都不会堵死后续轮询 */
+async function getJSON(url, ms) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms || 4000);
+  try {
+    const r = await fetch(url, {signal: ac.signal, cache: "no-store"});
+    return await r.json();
+  } finally { clearTimeout(timer); }
+}
 
 /* ===== 控制条：启动 / 循环 / 释放 ===== */
 const B = {demo: $("btn-demo"), loop: $("btn-loop"), stop: $("btn-stop")};
@@ -370,8 +383,7 @@ B.stop.addEventListener("click", async () => {
 let lastEng = -1, busySince = 0;
 async function statusTick() {
   try {
-    const r = await fetch(`/api/status?t=${Date.now()}`);
-    const d = await r.json();
+    const d = await getJSON(`/api/status?t=${Date.now()}`, 6000);
     const eng = d.engines || 0;
     $("n-eng").textContent = eng + "/4";
     if (eng !== lastEng) {
@@ -394,7 +406,7 @@ async function statusTick() {
     $("ctl-timer").textContent = "";
   }
 }
-setInterval(statusTick, 2500); statusTick();
+setInterval(statusTick, 3000); statusTick();
 
 /* ===== 日志抽屉 ===== */
 const LOGEL = $("loglist"), LOGCONN = $("logconn"), LOGWRAP = $("logwrap");
@@ -416,8 +428,7 @@ $("logtoggle").addEventListener("click", () => {
 });
 async function logTick() {
   try {
-    const r = await fetch(`/api/log?since=${logSince}&t=${Date.now()}`);
-    const d = await r.json();
+    const d = await getJSON(`/api/log?since=${logSince}&t=${Date.now()}`, 5000);
     (d.log || []).forEach(e => {
       logSince = Math.max(logSince, e.seq);
       localLog.push({t: e.t, level: e.level === "ok" ? "ok" :
@@ -432,7 +443,7 @@ async function logTick() {
     LOGCONN.style.color = "#f87171";
   }
 }
-setInterval(logTick, 1200); logTick();
+setInterval(logTick, 1500); logTick();
 addLog("页面已加载，等待指令。点【启动并演示】开始。");
 
 /* 前端动作也写进日志，失败时能看出卡在哪一步 */
