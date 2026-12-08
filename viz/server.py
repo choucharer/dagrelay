@@ -96,7 +96,7 @@ def fetch_events():
 
 
 CONTROL = {"busy": False, "last": "", "mode": "", "step": "", "stop": False}
-STATUS = {"engines": 0, "updated": 0.0}
+STATUS = {"engines": 0, "updated": 0.0, "epoch": 0}
 EVENTS = {"items": [], "seq": 0, "updated": 0.0}
 _EV_LOCK = threading.Lock()
 LOG = []
@@ -229,11 +229,12 @@ def remote_demo(mode):
     CONTROL["mode"] = mode
     CONTROL["last"] = "running"
     CONTROL["stop"] = False
+    STATUS["epoch"] = STATUS.get("epoch", 0) + 1
     log("开始：%s" % ("派发请求（引擎需已就绪）" if mode == "once" else "循环派发（引擎需已就绪）"))
     try:
         rounds = 1
         while not CONTROL["stop"]:
-            flag = " --demo-only" + (" --release" if (mode == "once" and rounds == 1) else "")
+            flag = " --demo-only --with-las" + (" --release" if (mode == "once" and rounds == 1) else "")
             cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
             log("执行远端命令：%s" % cmd)
             lines = []
@@ -515,7 +516,7 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/status":
             body = json.dumps({"engines": STATUS["engines"], "busy": CONTROL["busy"],
-                               "last": CONTROL["last"],
+                               "last": CONTROL["last"], "epoch": STATUS.get("epoch", 0),
                                "updated": int(time.time() - STATUS["updated"])
                                if STATUS["updated"] else -1},
                               ensure_ascii=False).encode("utf-8")
@@ -554,6 +555,7 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/stop":
             CONTROL["stop"] = True
+            STATUS["epoch"] = STATUS.get("epoch", 0) + 1
             log("收到指令：释放引擎（同时中止正在跑的演示/循环）")
             try:
                 remote_run("cd %s && bash viz/demo_run.sh --stop" % _remote_root(), timeout=120)

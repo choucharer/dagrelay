@@ -90,8 +90,8 @@ const FNODES = {
   l1:   {x: 400, y: 210, w: 156, h: 74, t: "L1 答案缓存", s: "命中则不请求", k: "hit"},
   l2:   {x: 592, y: 210, w: 164, h: 74, t: "L2 前缀派发", s: "前缀亲和 + 兜底", k: "disp"},
   done: {x: 1180, y: 210, w: 150, h: 74, t: "交付", s: "返回答案", k: "end"},
-  las:  {x: 600, y: 386, w: 156, h: 74, t: "LAS 判定", s: "并行重复步", k: "cut"},
-  cut:  {x: 800, y: 386, w: 150, h: 74, t: "提前退出", s: "跳过剩余步", k: "cut"},
+  las:  {x: 470, y: 424, w: 156, h: 74, t: "LAS 判定", s: "并行重复步", k: "cut"},
+  cut:  {x: 680, y: 424, w: 150, h: 74, t: "提前退出", s: "跳过剩余步", k: "cut"},
 };
 ["8210", "8211", "8212", "8213"].forEach((e, i) => {
   FNODES["eng" + e] = {x: 810, y: 30 + i * 84, w: 168, h: 66,
@@ -110,13 +110,13 @@ const PATHS = {
   // 命中路径从 L1 底部绕到引擎下方，再上折进"交付"，不穿过四个引擎框
   l1_hit: [
     [FNODES.l1.x + 46, FNODES.l1.y + FNODES.l1.h],
-    [FNODES.l1.x + 46, 496],
-    [FNODES.done.x + 58, 496],
+    [FNODES.l1.x + 46, 524],
+    [FNODES.done.x + 58, 524],
     [FNODES.done.x + 58, FNODES.done.y + FNODES.done.h]
   ],
   las_cut: P("las", "cut"),
-  cut_done: [[FNODES.cut.x + FNODES.cut.w, FNODES.cut.y + FNODES.cut.h / 2],
-             [FNODES.done.x, FNODES.done.y + 54]],
+  cut_done: [[FNODES.cut.x + FNODES.cut.w, FNODES.cut.y + 20],
+             [FNODES.done.x, FNODES.done.y + FNODES.done.h - 8]],
   l2_eng: [], eng_done: [], eng_las: [],
 };
 ["8210", "8211", "8212", "8213"].forEach(e => {
@@ -124,8 +124,12 @@ const PATHS = {
                      [FNODES["eng" + e].x, FNODES["eng" + e].y + FNODES["eng" + e].h / 2]]);
   PATHS.eng_done.push([[FNODES["eng" + e].x + FNODES["eng" + e].w, FNODES["eng" + e].y + FNODES["eng" + e].h / 2],
                        [FNODES.done.x, FNODES.done.y + 40]]);
-  PATHS.eng_las.push([[FNODES["eng" + e].x + 46, FNODES["eng" + e].y + FNODES["eng" + e].h],
-                      [FNODES.las.x + 46, FNODES.las.y]]);
+  PATHS.eng_las.push([
+    [FNODES["eng" + e].x, FNODES["eng" + e].y + FNODES["eng" + e].h / 2],
+    [782, FNODES["eng" + e].y + FNODES["eng" + e].h / 2],
+    [782, FNODES.las.y + 24],
+    [FNODES.las.x + FNODES.las.w, FNODES.las.y + 24]
+  ]);
 });
 const EDGES = {};
 function edge(name, pts, label) {
@@ -148,7 +152,7 @@ edge("arr_dag", PATHS.arr_dag); edge("dag_l1", PATHS.dag_l1);
 edge("l1_hit", PATHS.l1_hit);
 (function () {
   const t = document.createElementNS(NS, "text");
-  t.setAttribute("x", 700); t.setAttribute("y", 488);
+  t.setAttribute("x", 700); t.setAttribute("y", 516);
   t.setAttribute("fill", "#4ade80"); t.setAttribute("font-size", "11");
   t.setAttribute("text-anchor", "middle"); t.textContent = "命中（不走引擎）";
   svg.appendChild(t);
@@ -348,6 +352,19 @@ function handle(ev) {
 }
 
 let since = 0;
+let lastEpoch = -1;
+
+function resetAll(reason) {
+  Object.keys(C).forEach(k => { C[k] = 0; });
+  Object.keys(CNT).forEach(k => { CNT[k].textContent = "0"; });
+  reqs.clear();
+  Object.keys(openByQid).forEach(k => delete openByQid[k]);
+  reqSeq = 0; since = 0; lastEng = -1;
+  ["n-arr", "n-step", "n-hit", "n-disp", "n-cut", "n-end"].forEach(id => { $(id).textContent = "0"; });
+  renderCards();
+  addLog("已清零（" + (reason || "新一轮") + "）", "ok");
+}
+
 let tickBusy = false;
 async function tick() {
   if (tickBusy) return;
@@ -415,6 +432,11 @@ let lastEng = -1, busySince = 0;
 async function statusTick() {
   try {
     const d = await getJSON(`/api/status?t=${Date.now()}`, 6000);
+    if (d.epoch !== undefined && d.epoch !== lastEpoch) {
+      if (lastEpoch !== -1) resetAll("新一轮");
+      lastEpoch = d.epoch;
+      since = 0;
+    }
     const eng = d.engines || 0;
     engReady = eng;
     $("n-eng").textContent = eng + "/4";
