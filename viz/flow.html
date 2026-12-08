@@ -41,7 +41,7 @@ header h1{font-size:15px;margin:0;letter-spacing:.4px}
 .edge{stroke:#2b3440;stroke-width:1.6;fill:none}
 .edge.hot{stroke:#58a6ff;stroke-width:2.4}
 #tip{position:absolute;right:16px;bottom:8px;color:var(--dim);font-size:11px}
-#logwrap{position:absolute;right:12px;bottom:10px;width:470px;max-height:32%;
+#logwrap{position:absolute;left:12px;top:56px;width:440px;max-height:32%;
   background:#0f141b;border:1px solid #2b3440;border-radius:8px;display:flex;
   flex-direction:column;font-size:11.5px;z-index:9}
 #logbar{display:flex;gap:10px;align-items:center;padding:5px 10px;color:#8b949e;
@@ -79,12 +79,12 @@ header button:disabled{opacity:.45;cursor:default}
 <div id="main">
   <div id="flow"><div id="tip">上：系统数据流（各环节累计）　下：逐请求 DAG（命中 / 引擎 / 跳过）</div></div>
   <div id="cardwrap" class="collapsed">
-    <div id="cardbar"><span id="cardtoggle" style="cursor:pointer">展开 ▾</span><span style="margin-left:10px">逐请求 DAG</span><span style="flex:1"></span></div>
+    <div id="cardbar"><span id="cardtoggle" style="cursor:pointer">展开 ▲</span><span style="margin-left:10px">逐请求 DAG</span><span style="flex:1"></span></div>
     <div id="cards"></div>
   </div>
   <div id="logwrap">
     <div id="logbar">运行日志 <span id="logconn">连接中…</span>
-      <span style="margin-left:auto;cursor:pointer" id="logtoggle">收起 ▲</span></div>
+      <span style="margin-left:auto;cursor:pointer" id="logtoggle">收起 ▼</span></div>
     <div id="loglist"></div>
   </div>
 </div>
@@ -422,7 +422,7 @@ async function tick() {
 $("cardtoggle").addEventListener("click", () => {
   const w = $("cardwrap");
   w.classList.toggle("collapsed");
-  $("cardtoggle").textContent = w.classList.contains("collapsed") ? "展开 ▾" : "收起 ▴";
+  $("cardtoggle").textContent = w.classList.contains("collapsed") ? "展开 ▲" : "收起 ▼";
 });
 setInterval(tick, 900); tick();
 
@@ -529,7 +529,7 @@ function paintLog() {
 }
 $("logtoggle").addEventListener("click", () => {
   LOGWRAP.classList.toggle("collapsed");
-  $("logtoggle").textContent = LOGWRAP.classList.contains("collapsed") ? "展开 ▼" : "收起 ▲";
+  $("logtoggle").textContent = LOGWRAP.classList.contains("collapsed") ? "展开 ▲" : "收起 ▼";
 });
 async function logTick() {
   try {
