@@ -71,7 +71,7 @@ header button:disabled{opacity:.45;cursor:default}
   <span class="k" id="ctl-state">空闲</span><span class="k" id="ctl-timer"></span>
   <span style="display:flex;gap:6px;margin-left:10px">
     <button id="btn-eng" title="只启动引擎，等待全部就绪">① 启动引擎</button>
-    <button id="btn-demo" title="引擎就绪后派发一轮请求（结束后自动释放）">② 派发请求</button>
+    <button id="btn-demo" title="引擎就绪后派发一轮请求（结束后不自动释放，需手动点释放）">② 派发请求</button>
     <button id="btn-loop" title="反复派发请求">⟳ 循环</button>
     <button id="btn-stop" title="停止引擎与派发器，释放 GPU">■ 释放</button>
   </span>
@@ -536,7 +536,7 @@ async function statusTick() {
       busySince = 0;
       $("ctl-timer").textContent = "";
       if (ST.textContent === "运行中…" || ST.textContent.indexOf("启动") === 0) {
-        setBusy(false, d.last === "done" ? "已完成（引擎已释放）" : "空闲");
+        setBusy(false, d.last === "done" ? "已完成（引擎仍在线）" : "空闲");
       }
     }
   } catch (e) {

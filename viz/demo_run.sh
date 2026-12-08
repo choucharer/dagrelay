@@ -221,8 +221,9 @@ for f in /tmp/viz_seg_a.ndjson /tmp/viz_seg_b.ndjson /tmp/viz_seg_c.ndjson; do
 done
 echo "[viz] 合并完成，总事件 $(wc -l < "$VIZ_FILE") 条"
 
+# 默认不自动释放引擎（由用户在页面上点【释放】）
 if [ "$RELEASE" = "1" ]; then
-  echo "[viz] 演示数据已全部产生，等待页面播放完成（10s）再释放引擎..."
+  echo "[viz] （--release 已显式指定）等待页面播放完成后释放引擎..."
   sleep 10
   stop_all
 fi
