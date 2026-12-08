@@ -260,6 +260,10 @@ def remote_demo(mode):
             rounds += 1
             flag = " --demo-only"
             cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
+            # 每轮开始：清空事件缓存并让 run+1，页面据此清零并重播本轮
+            with _EV_LOCK:
+                EVENTS["items"] = []
+                EVENTS["run"] = EVENTS.get("run", 0) + 1
             log("执行远端命令：%s" % cmd)
             lines = []
             for line in remote_stream(cmd, stop_flag=aborted):
