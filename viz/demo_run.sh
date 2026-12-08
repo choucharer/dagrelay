@@ -81,8 +81,19 @@ probe_engines() {
   echo "$n"
 }
 
+cleanup_orphans() {
+  local n
+  n=$(pgrep -c -f 'VLLM::EngineCore' 2>/dev/null || echo 0)
+  if [ "$n" != "0" ]; then
+    echo "[viz] 发现 $n 个残留 VLLM::EngineCore（占着显存），先清理"
+    pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
+    sleep 5
+  fi
+}
+
 ensure_engines() {
   local ok
+  cleanup_orphans
   ok=$(probe_engines)
   echo "[viz] 可推理引擎: $ok/$NENG"
   if [ "$ok" -lt "$NENG" ]; then
