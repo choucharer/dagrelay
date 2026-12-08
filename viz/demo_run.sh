@@ -1,14 +1,16 @@
 #!/bin/bash
 # ============================================================================
-#  viz/demo_run.sh —— 可视化用的三段式操作
+#  viz/demo_run.sh —— 可视化演示（单阶段混合负载，所有模块开关保持默认开启）
 #
 #   bash viz/demo_run.sh --engines-only   只启动引擎并等到全部可推理（不派发）
 #   bash viz/demo_run.sh --demo-only      只跑一轮演示（要求引擎已就绪）
-#   bash viz/demo_run.sh --demo-only --release   跑完演示后释放引擎
 #   bash viz/demo_run.sh --stop           只停止引擎与派发器
 #
-#   不带参数 = 老行为（起引擎 → 等就绪 → 演示 → 不释放）
-#   事件写到 /tmp/ceres_viz.ndjson，由本地 viz/server.py 轮询展示。
+#   混合负载（一次跑完，不切换任何模块开关）：
+#     · 普通 topic（单步、唯一）        → 无命中、无提前退出，完整走引擎
+#     · 重复 topic（同题出现两次）      → 第二次命中 L1 答案缓存
+#     · 并行重复步 topic（wf4par）      → LAS 提前退出
+#   数据集与 trace 在运行时生成到 /tmp，事件写 /tmp/ceres_viz.ndjson。
 #   模型目录：CERES_MODEL，或 ~/.ceres_model / $ROOT/.ceres_model
 # ============================================================================
 set -u
@@ -18,16 +20,14 @@ ROOT="$(dirname "$HERE")"
 source "$ROOT/env.sh"
 cd "$ROOT" || exit 1
 
-MODE="full"
+MODE="demo"
 RELEASE=0
-WITH_LAS=0
 ARGS=()
 for a in "$@"; do
   case "$a" in
     --engines-only) MODE="engines" ;;
     --demo-only)    MODE="demo" ;;
     --release|-r)   RELEASE=1 ;;
-    --with-las)     WITH_LAS=1 ;;
     --stop)         MODE="stop" ;;
     *)              ARGS+=("$a") ;;
   esac
@@ -39,8 +39,7 @@ stop_all() {
   pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
   pkill -9 -f 'vllm_api_server\.py' 2>/dev/null
   sleep 3
-  n=$(pgrep -f 'vllm_api_server\.py|VLLM::EngineCore' 2>/dev/null | wc -l)
-  echo "[viz] 剩余进程: $n"
+  echo "[viz] 剩余进程: $(pgrep -f 'vllm_api_server\.py|VLLM::EngineCore' 2>/dev/null | wc -l)"
 }
 
 if [ "$MODE" = "stop" ]; then
@@ -51,24 +50,29 @@ fi
 # ---- 模型目录 ----
 if [ ! -d "${CERES_MODEL:-}" ]; then
   for f in "$HOME/.ceres_model" "$ROOT/.ceres_model"; do
-    if [ -f "$f" ]; then CERES_MODEL="$(tr -d '\r\n' < "$f")"; break; fi
+    [ -f "$f" ] && CERES_MODEL="$(tr -d '\r\n' < "$f")" && break
   done
 fi
 if [ ! -d "${CERES_MODEL:-}" ]; then
-  echo "[viz] 缺少模型目录：请设置 CERES_MODEL，或写入 ~/.ceres_model"
+  echo "[viz] 缺少模型目录：请设置 CERES_MODEL 或写入 ~/.ceres_model"
   exit 1
 fi
 export CERES_MODEL
 
-DS="${ARGS[0]:-$ROOT/data/datasets/dup_g05.jsonl}"
-TR="${ARGS[1]:-$ROOT/data/traces/dup_g05_2tps.csv}"
-REQS="${ARGS[2]:-24}"
 VIZ_FILE="${CERES_VIZ_FILE:-/tmp/ceres_viz.ndjson}"
 BAL_PORT="${CERES_BAL_PORT:-8280}"
 ENG="http://127.0.0.1:${CERES_ENG_BASE}/generate"
-for i in $(seq 1 $((NENG - 1))); do
-  ENG="$ENG,http://127.0.0.1:$((CERES_ENG_BASE + i))/generate"
-done
+for i in $(seq 1 $((NENG - 1))); do ENG="$ENG,http://127.0.0.1:$((CERES_ENG_BASE + i))/generate"; done
+
+cleanup_orphans() {
+  local n
+  n=$(pgrep -c -f 'VLLM::EngineCore' 2>/dev/null || echo 0)
+  if [ "$n" != "0" ]; then
+    echo "[viz] 发现 $n 个残留 VLLM::EngineCore（占着显存），先清理"
+    pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
+    sleep 5
+  fi
+}
 
 probe_engines() {
   local n=0 i p r
@@ -81,16 +85,6 @@ probe_engines() {
   echo "$n"
 }
 
-cleanup_orphans() {
-  local n
-  n=$(pgrep -c -f 'VLLM::EngineCore' 2>/dev/null || echo 0)
-  if [ "$n" != "0" ]; then
-    echo "[viz] 发现 $n 个残留 VLLM::EngineCore（占着显存），先清理"
-    pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
-    sleep 5
-  fi
-}
-
 ensure_engines() {
   local ok
   cleanup_orphans
@@ -100,17 +94,19 @@ ensure_engines() {
     echo "[viz] 启动引擎（冷启动 4 个约 3 分钟）..."
     bash "$ROOT/scripts/start_engines.sh" || exit 1
   fi
-  local waited=0
+  local waited=0 attempt=0
   while [ "$ok" -lt "$NENG" ] && [ "$waited" -lt 600 ]; do
     sleep 5
     waited=$((waited + 5))
     ok=$(probe_engines)
     echo "[viz] 等待引擎就绪: $ok/$NENG（已等 ${waited}s）"
+    if [ "$ok" -lt "$NENG" ] && [ "$waited" -ge 120 ] && [ "$attempt" -eq 0 ]; then
+      attempt=1
+      echo "[viz] 仍有引擎未就绪，补启动一次..."
+      bash "$ROOT/scripts/start_engines.sh" >/dev/null 2>&1 || true
+    fi
   done
-  if [ "$ok" -lt "$NENG" ]; then
-    echo "[viz] 引擎未全部就绪（$ok/$NENG），放弃"
-    exit 1
-  fi
+  [ "$ok" -lt "$NENG" ] && { echo "[viz] 引擎未全部就绪（$ok/$NENG），放弃"; exit 1; }
   echo "[viz] 引擎全部就绪: $ok/$NENG"
 }
 
@@ -120,16 +116,12 @@ if [ "$MODE" = "engines" ]; then
   exit 0
 fi
 
-if [ "$MODE" = "demo" ]; then
-  ok=$(probe_engines)
-  if [ "$ok" -lt "$NENG" ]; then
-    echo "[viz] 引擎未就绪（$ok/$NENG），请先点【启动引擎】"
-    exit 2
-  fi
-  echo "[viz] 引擎就绪: $ok/$NENG"
-else
-  ensure_engines
+ok=$(probe_engines)
+if [ "$ok" -lt "$NENG" ]; then
+  echo "[viz] 引擎未就绪（$ok/$NENG），请先点【启动引擎】"
+  exit 2
 fi
+echo "[viz] 引擎就绪: $ok/$NENG"
 
 echo "[viz] 重启派发器..."
 pkill -9 -f 'preble_balancer\.py' 2>/dev/null
@@ -147,83 +139,53 @@ done
 echo "[viz] 派发器: ${c:-?}"
 [ "$c" != "200" ] && { tail -3 /tmp/viz_demo_balancer.log; exit 1; }
 
-# ---- 生成混合演示负载：一半重复题（L1 命中），一半并行重复步（LAS 提前退出）----
-MIX_DS="$ROOT/data/datasets/viz_mixed.jsonl"
-MIX_TR="/tmp/viz_mixed_4tps.csv"
+# ---- 生成单阶段混合负载（全部模块保持默认开启）----
+MIX_DS=/tmp/viz_mixed.jsonl
+MIX_TR=/tmp/viz_mixed_trace.csv
 "$CERES_PY" - <<'PY'
 import json, os, datetime
 ROOT = os.environ["CERES_ROOT"]
-dup = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/dup_g05.jsonl"), encoding="utf-8") if l.strip()][:10]
-las = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/wf4par.jsonl"), encoding="utf-8") if l.strip()][:20]
+def load(p, n):
+    rows = [json.loads(l) for l in open(os.path.join(ROOT, p), encoding="utf-8") if l.strip()]
+    return rows[:n]
+plain = load("data/datasets/dup_g0.jsonl", 8)          # 单步、唯一 → 普通请求
+dup   = load("data/datasets/dup_g05.jsonl", 8)         # 出现两次 → 第二次命中缓存
+par   = load("data/datasets/wf4par.jsonl", 8)          # 并行重复步 → LAS 提前退出
 rows = []
+for i, r in enumerate(plain):
+    rr = dict(r); rr["tid"] = "plain_%d" % i; rows.append(rr)
 for i, r in enumerate(dup):
-    rr = dict(r); rr["qid"] = "mix_seed_%d" % i; rows.append(rr)
-for i, r in enumerate(dup):
-    rr = dict(r); rr["qid"] = "mix_dup_%d" % i; rows.append(rr)
-for i, r in enumerate(las):
-    rr = dict(r); rr["qid"] = "mix_las_%d" % i; rows.append(rr)
-with open(os.path.join(ROOT, "data/datasets/viz_mixed.jsonl"), "w", encoding="utf-8") as fh:
+    rr = dict(r); rr["tid"] = "dup_a_%d" % i; rows.append(rr)
+    rr = dict(r); rr["tid"] = "dup_b_%d" % i; rows.append(rr)
+for i, r in enumerate(par):
+    rr = dict(r); rr["tid"] = "par_%d" % i; rows.append(rr)
+with open("/tmp/viz_mixed.jsonl", "w", encoding="utf-8") as fh:
     for r in rows:
         fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 t0 = datetime.datetime(2026, 1, 1)
-with open("/tmp/viz_mixed_4tps.csv", "w") as fh:
+with open("/tmp/viz_mixed_trace.csv", "w") as fh:
     fh.write("TIMESTAMP\n")
     for i in range(len(rows)):
-        fh.write((t0 + datetime.timedelta(seconds=i * 0.25)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
-print("[viz] 混合负载: %d 条（种子 %d + 重复 %d + 并行 %d）" % (len(rows), len(dup), len(dup), len(las)))
+        fh.write((t0 + datetime.timedelta(seconds=i * 0.5)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
+print("[viz] 混合负载: %d 条（普通 %d / 重复 %d / 并行 %d）" % (len(rows), len(plain), len(dup) * 2, len(par)))
 PY
-CERES_LAS_EXIT=1
 
-echo "[viz] 第一段：重复题（LAS 关 → 展示 L1 命中）"
-head -$((REQS + 1)) "$ROOT/data/traces/dup_g05_2tps.csv" > /tmp/viz_trace_a.csv
+REQS=$("$CERES_PY" -c "print(sum(1 for _ in open('/tmp/viz_mixed.jsonl')))")
 rm -f "$VIZ_FILE"
-CERES_VIZ=1 CERES_VIZ_FILE=/tmp/viz_seg_a.ndjson \
-CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
-CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=0 \
-BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
-BAL_PORT="$BAL_PORT" TAG=VizA MODE=wf \
-DATASET="$ROOT/data/datasets/dup_g05.jsonl" TRACE=/tmp/viz_trace_a.csv \
-REQS=24 CONC=8 MAX_TOKENS=128 \
-CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
-  timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_a.log 2>&1
-echo "[viz] A 段完成，事件 $(wc -l < /tmp/viz_seg_a.ndjson 2>/dev/null || echo 0) 条"
-
-echo "[viz] 第二段：并行重复步题（LAS 开 → 展示提前退出）"
-head -$((REQS + 1)) "$ROOT/data/traces/wf4par_4tps.csv" > /tmp/viz_trace_b.csv
-CERES_VIZ=1 CERES_VIZ_FILE=/tmp/viz_seg_b.ndjson \
+echo "[viz] 跑混合负载: $REQS 条（缓存/LAS 均按默认开启）"
+CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
 CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=1 \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
-BAL_PORT="$BAL_PORT" TAG=VizB MODE=wf \
-DATASET="$ROOT/data/datasets/wf4par.jsonl" TRACE=/tmp/viz_trace_b.csv \
-REQS=24 CONC=8 MAX_TOKENS=128 \
+BAL_PORT="$BAL_PORT" TAG=Viz MODE=wf \
+DATASET="$MIX_DS" TRACE="$MIX_TR" REQS="$REQS" CONC=8 MAX_TOKENS=128 \
 CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
-  timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_b.log 2>&1
-echo "[viz] B 段完成，事件 $(wc -l < /tmp/viz_seg_b.ndjson 2>/dev/null || echo 0) 条"
+  timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_demo_run.log 2>&1
 
-echo "[viz] 第三段：普通请求（LAS 关 + 缓存关 → 不命中、不提前退出）"
-head -$((REQS + 1)) "$ROOT/data/traces/dup_g05_2tps.csv" > /tmp/viz_trace_c.csv
-CERES_VIZ=1 CERES_VIZ_FILE=/tmp/viz_seg_c.ndjson \
-CERES_PLAN_CACHE=0 CERES_WF_CACHE=0 CERES_STEP_KEY=0 CERES_WF_SKEY=0 \
-CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=0 \
-BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
-BAL_PORT="$BAL_PORT" TAG=VizC MODE=wf \
-DATASET="$ROOT/data/datasets/dup_g05.jsonl" TRACE=/tmp/viz_trace_c.csv \
-REQS=24 CONC=8 MAX_TOKENS=128 \
-CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
-  timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_run_c.log 2>&1
-echo "[viz] C 段完成，事件 $(wc -l < /tmp/viz_seg_c.ndjson 2>/dev/null || echo 0) 条"
-# 三段事件拼接为主文件（各段独立文件，避免新进程把前一段覆盖）
-rm -f "$VIZ_FILE"
-touch "$VIZ_FILE"
-for f in /tmp/viz_seg_a.ndjson /tmp/viz_seg_b.ndjson /tmp/viz_seg_c.ndjson; do
-  [ -f "$f" ] && cat "$f" >> "$VIZ_FILE"
-done
-echo "[viz] 合并完成，总事件 $(wc -l < "$VIZ_FILE") 条"
+echo "[viz] 完成，事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条 → $VIZ_FILE"
 
-# 默认不自动释放引擎（由用户在页面上点【释放】）
 if [ "$RELEASE" = "1" ]; then
-  echo "[viz] （--release 已显式指定）等待页面播放完成后释放引擎..."
+  echo "[viz] （显式 --release）等待页面播放完成后释放引擎..."
   sleep 10
   stop_all
 fi
