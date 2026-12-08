@@ -183,8 +183,9 @@ edge("l1_hit", PATHS.l1_hit);
   svg.appendChild(t);
 })(); edge("l1_l2", PATHS.l1_l2, "未命中");
 ["8210", "8211", "8212", "8213"].forEach((e, i) => {
-  edge("l2_eng" + i, PATHS.l2_eng[i]); edge("eng_done" + i, PATHS.eng_done[i]);
-  edge("eng_las" + i, PATHS.eng_las[i]);
+  if (PATHS.l2_eng[i]) edge("l2_eng" + i, PATHS.l2_eng[i]);
+  if (PATHS.eng_done[i]) edge("eng_done" + i, PATHS.eng_done[i]);
+  if (PATHS.eng_las[i]) edge("eng_las" + i, PATHS.eng_las[i]);
 });
 edge("las_cut", PATHS.las_cut); edge("cut_done", PATHS.cut_done);
 
