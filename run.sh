@@ -47,15 +47,28 @@ cmd_stop ()    { bash "$HERE/scripts/stop.sh"; }
 
 cmd_smoke () {
   echo "==== 端到端冒烟（10 请求，复用已在跑的引擎）===="
-  local T=/tmp/ceres_smoke_trace.csv
-  head -11 "$CERES_ROOT/data/traces/knob60_16tps.csv" > "$T"
+  local trace="$CERES_ROOT/data/traces/knob60_16tps.csv"
+  local dataset="$CERES_ROOT/data/datasets/knob60.jsonl"
+  if [ ! -r "$trace" ] || [ ! -r "$dataset" ]; then
+    bad "冒烟需要可读的输入：$trace 和 $dataset"
+    return 1
+  fi
+  local T status
+  T="$(mktemp "${TMPDIR:-/tmp}/dagrelay-smoke.XXXXXXXX")" || return
+  if ! head -11 "$trace" > "$T"; then
+    rm -f -- "$T"
+    return 1
+  fi
   info "trace: $T（表头 + 10 行）"
-  TRACE="$T" DATASET="$CERES_ROOT/data/datasets/knob60.jsonl" \
+  TRACE="$T" DATASET="$dataset" \
   MODE=wf REQS=10 CONC=8 MAX_TOKENS=64 \
   BASE="$CERES_ENG_BASE" N="$NENG" BAL_PORT="$CERES_BAL_PORT" \
   SKIP_ENGINE_START=1 BAL_EXTERNAL=0 TAG=smoke \
   CERES_TRANSPORT=direct CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 \
     bash "$CERES_ROOT/Kairos/serving/run_trace.sh"
+  status=$?
+  rm -f -- "$T"
+  [ "$status" -eq 0 ] || return "$status"
   echo "  结果目录: $(ls -dt "$CERES_ROOT"/e2e/smoke_* 2>/dev/null | head -1)"
 }
 
