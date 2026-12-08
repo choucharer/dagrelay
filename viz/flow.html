@@ -493,6 +493,8 @@ B.eng.addEventListener("click", async () => {
 });
 B.demo.addEventListener("click", async () => {
   addLog("点击【派发请求】");
+  resetAll("新一轮");
+  since = 0;
   setBusy(true, "派发中…");
   const r = await ctrl("/api/demo?mode=once");
   if (!r.ok) setBusy(false, r.msg || "派发失败");
