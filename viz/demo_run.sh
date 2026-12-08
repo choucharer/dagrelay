@@ -176,7 +176,10 @@ ROOT = os.environ["CERES_ROOT"]
 def load(p, n):
     rows = [json.loads(l) for l in open(os.path.join(ROOT, p), encoding="utf-8") if l.strip()]
     return rows[:n]
-plain = load("data/datasets/dup_g0.jsonl", 8)          # 单步、唯一 → 普通请求
+# 普通请求：三种不同指令前缀（tip / solution / plan），让 L2 前缀路由自然分散
+plain = (load("data/datasets/dup_g0.jsonl", 3)
+         + load("data/datasets/colo_tip25_wf25.jsonl", 3)
+         + load("data/datasets/wf4par.jsonl", 11)[8:])
 dup   = load("data/datasets/dup_g05.jsonl", 8)         # 出现两次 → 第二次命中缓存
 par   = load("data/datasets/wf4par.jsonl", 8)          # 并行重复步 → LAS 提前退出
 rows = []
