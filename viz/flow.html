@@ -79,7 +79,7 @@ header button:disabled{opacity:.45;cursor:default}
 <div id="main">
   <div id="flow"><div id="tip">上：系统数据流（各环节累计）　下：逐请求 DAG（命中 / 引擎 / 跳过）</div></div>
   <div id="cardwrap" class="collapsed">
-    <div id="cardbar"><span id="cardtoggle" style="cursor:pointer">展开 ▲</span><span style="margin-left:10px" id="cardcount">逐请求 DAG（全部请求）</span><span style="flex:1"></span></div>
+    <div id="cardbar"><span id="cardtoggle" style="cursor:pointer">展开 ▲</span><span style="margin-left:10px" id="cardcount">逐请求 DAG（全部请求）</span><span style="margin-left:16px;color:#06b6d4">■ 青色 = L1 命中（不发引擎）</span><span style="margin-left:10px;color:#f59e0b">■ 彩色 = 引擎执行</span><span style="margin-left:10px;color:#64748b">■ 灰色 = 跳过</span><span style="flex:1"></span></div>
     <div id="cards"></div>
   </div>
   <div id="logwrap">
@@ -302,7 +302,7 @@ function cardSVG(st) {
   st.steps.forEach(x => {
     const p = pos[x.sid], n = st.nodes[x.sid] || {};
     let fill = "#1c232c", stroke = "#39424f", lab = x.sid, sub = "";
-    if (n.state === "hit") { fill = "rgba(34,197,94,.18)"; stroke = "#22c55e"; sub = "L1 命中"; }
+    if (n.state === "hit") { fill = "rgba(34,197,94,.18)"; stroke = "#06b6d4"; sub = "L1 命中"; }
     else if (n.state === "done") { const pe = portOf(n.engine) || n.engine || "?";
                                    stroke = ENGC[pe] || "#f59e0b"; fill = "rgba(245,158,11,.12)";
                                    sub = ":" + pe + (n.ms ? " " + n.ms + "ms" : ""); }
