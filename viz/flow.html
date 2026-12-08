@@ -520,10 +520,12 @@ async function statusTick() {
     } else if (d.run !== undefined && d.run !== lastRun) {
       // 真正的新一轮（重新派发）：清零并从头播放
       lastRun = d.run;
+      if (d.epoch !== undefined) lastEpoch = d.epoch;
       resetAll("新一轮");
       since = 0;
     } else if (d.epoch !== undefined && d.epoch !== lastEpoch) {
       // 仅 epoch 变化（例如【释放】）：清零但跳过历史，不重放
+      lastEpoch = d.epoch;
       resetAll("已停止");
       since = d.event_seq !== undefined ? d.event_seq : 0;
     }
