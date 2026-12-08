@@ -78,9 +78,27 @@ for i in $(seq 0 $((NENG - 1))); do
 done
 echo "[viz] 可推理引擎: $ok/$NENG"
 if [ "$ok" -lt "$NENG" ]; then
-  echo "[viz] 启动引擎..."
+  echo "[viz] 启动引擎（冷启动 4 个约 3 分钟）..."
   bash "$ROOT/scripts/start_engines.sh" || exit 1
 fi
+
+# 等所有引擎真正可推理，避免"只起来一台就开始派发"
+want=$NENG
+waited=0
+while [ "$ok" -lt "$want" ] && [ "$waited" -lt 600 ]; do
+  sleep 5
+  waited=$((waited + 5))
+  ok=0
+  for i in $(seq 0 $((NENG - 1))); do
+    p=$((CERES_ENG_BASE + i))
+    r=$(curl -s --max-time 15 -X POST "http://127.0.0.1:$p/generate" -H 'Content-Type: application/json' \
+        -d '{"prompt":"2+2?","max_tokens":4,"temperature":0}' 2>/dev/null)
+    echo "$r" | grep -qE '"completion_tokens": *[1-9]' && ok=$((ok + 1))
+  done
+  echo "[viz] 等待引擎就绪: $ok/$want（已等 ${waited}s）"
+done
+[ "$ok" -lt "$want" ] && { echo "[viz] 引擎未全部就绪（$ok/$want），放弃本次演示"; exit 1; }
+echo "[viz] 引擎全部就绪: $ok/$want"
 
 echo "[viz] 重启派发器..."
 pkill -9 -f 'preble_balancer\.py' 2>/dev/null
@@ -102,7 +120,7 @@ echo "[viz] 跑演示负载: $(basename "$DS") × $REQS"
 rm -f "$VIZ_FILE"
 CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
-CERES_WF_PLAN_MODE=static CERES_LAS_EXIT="${CERES_LAS_EXIT:-1}" \
+CERES_WF_PLAN_MODE=static CERES_LAS_EXIT="${CERES_LAS_EXIT:-0}" \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
 BAL_PORT="$BAL_PORT" TAG=Viz MODE=wf \
 DATASET="$DS" TRACE="$TR" REQS="$REQS" CONC=8 MAX_TOKENS=128 \
