@@ -257,7 +257,7 @@ def remote_demo(mode):
         rounds = 0
         while not aborted():
             rounds += 1
-            flag = " --demo-only" + (" --release" if (mode == "once" and rounds == 1) else "")
+            flag = " --demo-only"
             cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
             log("执行远端命令：%s" % cmd)
             lines = []
@@ -275,7 +275,7 @@ def remote_demo(mode):
                 break
             log("循环：准备下一轮")
         CONTROL["last"] = "done"
-        log("派发流程结束", "ok")
+        log("派发流程结束（引擎保持在线，需要时点【释放】）", "ok")
     except Exception as exc:  # noqa: BLE001
         CONTROL["last"] = "error: %s" % exc
         log("失败：%s" % exc, "error")
