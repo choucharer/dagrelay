@@ -106,7 +106,13 @@ const P = (a, b) => [[FNODES[a].x + FNODES[a].w, FNODES[a].y + FNODES[a].h / 2],
                      [FNODES[b].x, FNODES[b].y + FNODES[b].h / 2]];
 const PATHS = {
   arr_dag: P("arr", "dag"), dag_l1: P("dag", "l1"), l1_l2: P("l1", "l2"),
-  l1_hit: [[FNODES.l1.x + FNODES.l1.w, FNODES.l1.y + 18], [FNODES.done.x, FNODES.done.y + 22]],
+  // 命中路径从 L1 底部绕到引擎下方，再上折进"交付"，不穿过四个引擎框
+  l1_hit: [
+    [FNODES.l1.x + 46, FNODES.l1.y + FNODES.l1.h],
+    [FNODES.l1.x + 46, 496],
+    [FNODES.done.x + 58, 496],
+    [FNODES.done.x + 58, FNODES.done.y + FNODES.done.h]
+  ],
   las_cut: P("las", "cut"),
   cut_done: [[FNODES.cut.x + FNODES.cut.w, FNODES.cut.y + FNODES.cut.h / 2],
              [FNODES.done.x, FNODES.done.y + 54]],
@@ -138,7 +144,14 @@ function edge(name, pts, label) {
   }
 }
 edge("arr_dag", PATHS.arr_dag); edge("dag_l1", PATHS.dag_l1);
-edge("l1_hit", PATHS.l1_hit, "命中"); edge("l1_l2", PATHS.l1_l2, "未命中");
+edge("l1_hit", PATHS.l1_hit);
+(function () {
+  const t = document.createElementNS(NS, "text");
+  t.setAttribute("x", 700); t.setAttribute("y", 488);
+  t.setAttribute("fill", "#4ade80"); t.setAttribute("font-size", "11");
+  t.setAttribute("text-anchor", "middle"); t.textContent = "命中（不走引擎）";
+  svg.appendChild(t);
+})(); edge("l1_l2", PATHS.l1_l2, "未命中");
 ["8210", "8211", "8212", "8213"].forEach((e, i) => {
   edge("l2_eng" + i, PATHS.l2_eng[i]); edge("eng_done" + i, PATHS.eng_done[i]);
   edge("eng_las" + i, PATHS.eng_las[i]);
