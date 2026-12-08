@@ -179,5 +179,7 @@ n=$(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0)
 echo "[viz] 完成，事件 $n 条 → $VIZ_FILE"
 
 if [ "$RELEASE" = "1" ]; then
+  echo "[viz] 演示数据已全部产生，等待页面播放完成（10s）再释放引擎..."
+  sleep 10
   stop_all
 fi
