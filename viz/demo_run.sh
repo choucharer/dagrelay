@@ -136,11 +136,37 @@ done
 echo "[viz] 派发器: ${c:-?}"
 [ "$c" != "200" ] && { tail -3 /tmp/viz_demo_balancer.log; exit 1; }
 
+# ---- 生成混合演示负载：一半重复题（L1 命中），一半并行重复步（LAS 提前退出）----
+MIX_DS="$ROOT/data/datasets/viz_mixed.jsonl"
+MIX_TR="/tmp/viz_mixed_4tps.csv"
+"$CERES_PY" - <<'PY'
+import json, os, datetime
+ROOT = os.environ["CERES_ROOT"]
+dup = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/dup_g05.jsonl"), encoding="utf-8") if l.strip()][:12]
+las = [json.loads(l) for l in open(os.path.join(ROOT, "data/datasets/wf4par.jsonl"), encoding="utf-8") if l.strip()][:12]
+rows = []
+for i, r in enumerate(dup):
+    rr = dict(r); rr["qid"] = "mix_dup_%d" % i; rows.append(rr)
+for i, r in enumerate(las):
+    rr = dict(r); rr["qid"] = "mix_las_%d" % i; rows.append(rr)
+with open(os.path.join(ROOT, "data/datasets/viz_mixed.jsonl"), "w", encoding="utf-8") as fh:
+    for r in rows:
+        fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+t0 = datetime.datetime(2026, 1, 1)
+with open("/tmp/viz_mixed_4tps.csv", "w") as fh:
+    fh.write("TIMESTAMP\n")
+    for i in range(len(rows)):
+        fh.write((t0 + datetime.timedelta(seconds=i * 0.25)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
+print("[viz] 混合负载: %d 条（重复题 %d + 并行题 %d）" % (len(rows), len(dup), len(las)))
+PY
+DS="$MIX_DS"; TR="$MIX_TR"; REQS=24
+CERES_LAS_EXIT=1
+
 echo "[viz] 跑演示负载: $(basename "$DS") × $REQS"
 rm -f "$VIZ_FILE"
 CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
-CERES_WF_PLAN_MODE=static CERES_LAS_EXIT="${CERES_LAS_EXIT:-0}" \
+CERES_WF_PLAN_MODE=static CERES_LAS_EXIT="${CERES_LAS_EXIT:-1}" \
 BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
 BAL_PORT="$BAL_PORT" TAG=Viz MODE=wf \
 DATASET="$DS" TRACE="$TR" REQS="$REQS" CONC=8 MAX_TOKENS=128 \
@@ -149,20 +175,6 @@ CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
 
 n=$(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0)
 echo "[viz] 完成，事件 $n 条 → $VIZ_FILE"
-
-if [ "$WITH_LAS" = "1" ]; then
-  echo "[viz] ===== 第二轮：LAS 提前退出演示（wf4par，含并行重复步）====="
-  CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
-  CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
-  CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=1 \
-  BASE="$CERES_ENG_BASE" N="$NENG" SKIP_ENGINE_START=1 BAL_EXTERNAL=1 \
-  BAL_PORT="$BAL_PORT" TAG=VizLas MODE=wf \
-  DATASET="$ROOT/data/datasets/wf4par.jsonl" TRACE="$ROOT/data/traces/wf4par_4tps.csv" \
-  REQS=24 CONC=8 MAX_TOKENS=128 \
-  CERES_TRANSPORT=direct CERES_REQ_TIMEOUT=180 \
-    timeout 900 bash Kairos/serving/run_trace.sh > /tmp/viz_las_run.log 2>&1
-  echo "[viz] LAS 轮完成，事件 $(wc -l < "$VIZ_FILE" 2>/dev/null || echo 0) 条"
-fi
 
 if [ "$RELEASE" = "1" ]; then
   stop_all
