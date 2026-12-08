@@ -95,7 +95,7 @@ def fetch_events():
         return [{"seq": 0, "kind": "error", "msg": "remote unavailable: %s" % exc}]
 
 
-CONTROL = {"busy": False, "last": "", "mode": "", "step": "", "stop": False}
+CONTROL = {"busy": False, "last": "", "mode": "", "step": "", "stop": False, "gen": 0}
 STATUS = {"engines": 0, "updated": 0.0, "epoch": 0}
 EVENTS = {"items": [], "seq": 0, "updated": 0.0}
 _EV_LOCK = threading.Lock()
@@ -165,7 +165,7 @@ def remote_run(cmd, timeout=1800):
         cli.close()
 
 
-def remote_stream(cmd, timeout=3600):
+def remote_stream(cmd, timeout=3600, stop_flag=None):
     """在实验机上执行命令，逐行产出输出（用于页面实时日志）。"""
     host = os.environ.get("CERES_VIZ_HOST", "")
     port = int(os.environ.get("CERES_VIZ_PORT", "22"))
@@ -181,6 +181,12 @@ def remote_stream(cmd, timeout=3600):
         chan.exec_command(cmd)
         buf = b""
         while True:
+            if stop_flag is not None and stop_flag():
+                try:
+                    chan.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
             try:
                 data = chan.recv(4096)
             except Exception:  # noqa: BLE001  （超时/通道关闭）
@@ -206,14 +212,21 @@ def remote_engines():
     CONTROL["mode"] = "engines"
     CONTROL["last"] = "running"
     CONTROL["stop"] = False
+    my_gen = CONTROL["gen"]
+    def aborted():
+        return CONTROL["gen"] != my_gen
     log("开始：启动引擎（不派发），就绪后请点【派发请求】")
     try:
         cmd = "cd %s && bash viz/demo_run.sh --engines-only" % _remote_root()
         log("执行远端命令：%s" % cmd)
-        for line in remote_stream(cmd):
+        for line in remote_stream(cmd, stop_flag=aborted):
             line = line.strip()
             if line:
                 log(line)
+        if aborted():
+            log("引擎启动已被【释放】中止", "warn")
+            CONTROL["last"] = "stopped"
+            return
         CONTROL["last"] = "engines_ready"
         log("引擎启动流程结束", "ok")
     except Exception as exc:  # noqa: BLE001
@@ -238,13 +251,16 @@ def remote_demo(mode):
             cmd = "cd %s && bash viz/demo_run.sh%s" % (_remote_root(), flag)
             log("执行远端命令：%s" % cmd)
             lines = []
-            for line in remote_stream(cmd):
+            for line in remote_stream(cmd, stop_flag=aborted):
                 line = line.strip()
                 if not line:
                     continue
                 lines.append(line)
                 log(line)
             CONTROL["log"] = "\n".join(lines)[-4000:]
+            if aborted():
+                log("已被【释放】中止", "warn")
+                break
             if mode != "loop" or CONTROL["stop"]:
                 break
             rounds += 1
@@ -546,14 +562,19 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             if qs.get("mode", ["once"])[0] == "loop":
                 mode = "loop"
-            if CONTROL["busy"]:
-                log("忽略：已有任务在跑", "warn")
-                body = json.dumps({"ok": False, "msg": "已有任务在跑"}, ensure_ascii=False).encode("utf-8")
+            eng_now = remote_status()
+            STATUS["engines"] = eng_now
+            if CONTROL["busy"] or eng_now < 4:
+                msg = "已有任务在跑" if CONTROL["busy"] else ("引擎只有 %d/4，请先点【启动引擎】" % eng_now)
+                log("拒绝派发：" + msg, "warn")
+                body = json.dumps({"ok": False, "msg": msg}, ensure_ascii=False).encode("utf-8")
+                ctype = "application/json; charset=utf-8"
             else:
+                STATUS["epoch"] = STATUS.get("epoch", 0) + 1
                 log("收到指令：启动演示（mode=%s）" % mode)
                 threading.Thread(target=remote_demo, args=(mode,), daemon=True).start()
                 body = json.dumps({"ok": True, "mode": mode}, ensure_ascii=False).encode("utf-8")
-            ctype = "application/json; charset=utf-8"
+                ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/stop":
             CONTROL["stop"] = True
             STATUS["epoch"] = STATUS.get("epoch", 0) + 1
