@@ -602,7 +602,7 @@ async function statusTick() {
       resetAll("已停止");
       since = d.event_seq !== undefined ? d.event_seq : 0;
     }
-    if (Array.isArray(d.inflight)) {
+    if (Array.isArray(d.inflight) && d.inflight.length) {
       Object.keys(FLIGHT).forEach((id, i) => {
         const port = id.replace("eng", "");
         const idx = ["8210", "8211", "8212", "8213"].indexOf(port);

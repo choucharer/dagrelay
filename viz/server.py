@@ -174,7 +174,9 @@ def inflight_loop():
     """每 1 秒刷新一次在途（页面上的"在途 x/8"要能跟上亚秒级变化）。"""
     while True:
         try:
-            STATUS["inflight"] = remote_ledger()
+            v = remote_ledger()
+            if v:                       # 取不到（[]）就保留上一次有效值
+                STATUS["inflight"] = v
         except Exception:  # noqa: BLE001
             pass
         time.sleep(1.0)
