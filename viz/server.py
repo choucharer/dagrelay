@@ -142,6 +142,16 @@ def remote_ledger():
         return []
 
 
+def inflight_loop():
+    """每 1 秒刷新一次在途（页面上的"在途 x/8"要能跟上亚秒级变化）。"""
+    while True:
+        try:
+            STATUS["inflight"] = remote_ledger()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(1.0)
+
+
 def status_loop():
     """后台每 5 秒探一次引擎，页面轮询只读缓存，永不阻塞。"""
     while True:
@@ -637,6 +647,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     bind = os.environ.get("CERES_VIZ_BIND", "0.0.0.0")
     threading.Thread(target=status_loop, daemon=True).start()
+    threading.Thread(target=inflight_loop, daemon=True).start()
     threading.Thread(target=events_loop, daemon=True).start()
     log("视图服务启动，监听 %s:%d" % (bind, LOCAL_PORT))
     srv = ThreadingHTTPServer((bind, LOCAL_PORT), Handler)
