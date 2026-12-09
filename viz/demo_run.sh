@@ -199,7 +199,7 @@ t0 = datetime.datetime(2026, 1, 1)
 with open("/tmp/viz_mixed_trace.csv", "w") as fh:
     fh.write("TIMESTAMP\n")
     for i in range(len(rows)):
-        fh.write((t0 + datetime.timedelta(seconds=i * 0.3)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
+        fh.write((t0 + datetime.timedelta(seconds=i * 0.05)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
 print("[viz] 混合负载: %d 条（普通 %d / 重复 %d / 并行 %d）" % (len(rows), len(plain), len(dup) * 2, len(par)))
 PY
 
