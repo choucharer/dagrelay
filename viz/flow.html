@@ -101,8 +101,8 @@ const FNODES = {
   l1:   {x: 370, y: 250, w: 156, h: 70, t: "L1 答案缓存", s: "命中则不请求", k: "hit"},
   l2:   {x: 560, y: 250, w: 164, h: 70, t: "L2 前缀派发", s: "前缀亲和 + 兜底", k: "disp"},
   done: {x: 1180, y: 250, w: 150, h: 70, t: "交付", s: "返回答案", k: "end"},
-  las:  {x: 560, y: 470, w: 156, h: 70, t: "LAS 判定", s: "并行重复步", k: "cut"},
-  cut:  {x: 780, y: 470, w: 150, h: 70, t: "提前退出", s: "跳过剩余步", k: "cut"},
+  las:  {x: 820, y: 470, w: 156, h: 70, t: "LAS 判定", s: "并行重复步", k: "cut"},
+  cut:  {x: 1010, y: 470, w: 150, h: 70, t: "提前退出", s: "跳过剩余步", k: "cut"},
 };
 ["8210", "8211", "8212", "8213"].forEach((e, i) => {
   FNODES["eng" + e] = {x: 820, y: 36 + i * 112, w: 168, h: 74,
@@ -134,6 +134,12 @@ const PATHS = {
              [FNODES.done.x, FNODES.done.y + FNODES.done.h - 12]],
   l2_eng: [], eng_done: [], eng_las: [],
 };
+// 共用主干：竖干底部 → 左行 → 向下单箭头进入 LAS 判定顶部
+const LAS_TRUNK = [
+  [1012, 458],
+  [FNODES.las.x + 74, 458],
+  [FNODES.las.x + 74, FNODES.las.y]
+];
 ["8210", "8211", "8212", "8213"].forEach((e, ei) => {
   const E = FNODES["eng" + e];
   PATHS.l2_eng.push([[FNODES.l2.x + FNODES.l2.w, FNODES.l2.y + FNODES.l2.h / 2],
@@ -186,15 +192,9 @@ edge("l1_hit", PATHS.l1_hit);
   if (PATHS.l2_eng[i]) { edge("l2_eng" + i, PATHS.l2_eng[i]); SPAWN_PATHS["l2_eng" + i] = PATHS.l2_eng[i]; }
   if (PATHS.eng_done[i]) { edge("eng_done" + i, PATHS.eng_done[i]); SPAWN_PATHS["eng_done" + i] = PATHS.eng_done[i]; }
   if (PATHS.eng_las[i]) { edge("eng_las" + i, PATHS.eng_las[i], null, false);
-                          SPAWN_PATHS["eng_las" + i] = [[PATHS.eng_las[i][0], PATHS.eng_las[i][1]],
-                                                      [1012, 458]]; }
+                          SPAWN_PATHS["eng_las" + i] = PATHS.eng_las[i]
+                              .concat([LAS_TRUNK[1], LAS_TRUNK[2]]); }
 });
-// 共用主干：竖干底部 → 左行 → 向下单箭头进入 LAS 判定顶部
-const LAS_TRUNK = [
-  [1012, 458],
-  [FNODES.las.x + 74, 458],
-  [FNODES.las.x + 74, FNODES.las.y]
-];
 edge("eng_las_trunk", LAS_TRUNK);
 
 edge("las_cut", PATHS.las_cut); edge("cut_done", PATHS.cut_done);
