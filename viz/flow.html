@@ -344,6 +344,7 @@ const C = {arr: 0, step: 0, hit: 0, disp: 0, cut: 0, end: 0};
 const CNTKEY = {arr: "arr", step: "dag", hit: "l1", disp: "l2", judge: "las", exit: "cut", end: "done"};
 
 let nEv = 0;
+let seenSeq = new Set();
 function bump(k) {
   C[k] = (C[k] || 0) + 1;
   const node = CNTKEY[k] || k;
@@ -428,6 +429,7 @@ function resetAll(reason) {
   Object.keys(openByQid).forEach(k => delete openByQid[k]);
   reqSeq = 0; since = 0; lastEng = -1;
   QUEUE.length = 0;
+  seenSeq.clear();
   ["n-arr", "n-step", "n-hit", "n-disp", "n-cut", "n-end"].forEach(id => { $(id).textContent = "0"; });
   $("cardcount").textContent = "逐请求 DAG（全部请求）";
   renderCards();
@@ -466,6 +468,10 @@ const PLAY_MS = 55;            // 每 55ms 播一条事件
 function playOne() {
   const ev = QUEUE.shift();
   if (!ev) { renderCards(); return; }
+  if (ev.seq !== undefined) {
+    if (seenSeq.has(ev.seq)) return;   // 重复投递的事件直接丢弃
+    seenSeq.add(ev.seq);
+  }
   nEv++; $("n-ev").textContent = nEv;
   if (ev.kind !== "error") handle(ev);
   if (QUEUE.length % 4 === 0) renderCards();
