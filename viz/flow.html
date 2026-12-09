@@ -144,7 +144,7 @@ const PATHS = {
   const _sx = E.x + E.w;
   const _sy = E.y + E.h - 18;
   const TRUNK_X = 1012;
-  const BUS_Y = 436;
+  const BUS_Y = 458;
   // 支线：引擎右侧 → 竖干（不带箭头）
   PATHS.eng_las.push([
     [_sx, _sy],
@@ -187,12 +187,12 @@ edge("l1_hit", PATHS.l1_hit);
   if (PATHS.eng_done[i]) { edge("eng_done" + i, PATHS.eng_done[i]); SPAWN_PATHS["eng_done" + i] = PATHS.eng_done[i]; }
   if (PATHS.eng_las[i]) { edge("eng_las" + i, PATHS.eng_las[i], null, false);
                           SPAWN_PATHS["eng_las" + i] = [[PATHS.eng_las[i][0], PATHS.eng_las[i][1]],
-                                                      [1012, 436]]; }
+                                                      [1012, 458]]; }
 });
 // 共用主干：竖干底部 → 左行 → 向下单箭头进入 LAS 判定顶部
 const LAS_TRUNK = [
-  [1012, 436],
-  [FNODES.las.x + 74, 436],
+  [1012, 458],
+  [FNODES.las.x + 74, 458],
   [FNODES.las.x + 74, FNODES.las.y]
 ];
 edge("eng_las_trunk", LAS_TRUNK);
