@@ -194,18 +194,18 @@ def chain(row, kinds, tag):
     return rr
 
 plain, hit_a, hit_b, par = [], [], [], []
-for i, r in enumerate(load("data/datasets/colo_colo_sep.jsonl", 12)):
+for i, r in enumerate(load("data/datasets/colo_colo_sep.jsonl", 40)):
     rr = chain(r, ["plan", "plan", "plan", "combine"], True)
     rr["tid"] = "plain_%d" % i
     plain.append(rr)
 
-for i, r in enumerate(load("data/datasets/colo_tip25_wf25.jsonl", 4)):
+for i, r in enumerate(load("data/datasets/colo_tip25_wf25.jsonl", 10)):
     base = chain(r, ["plan", "solve"], False)   # 两步：plan + solve，无并行兄弟
     a = dict(base); a["tid"] = "hit_a_%d" % i
     b = dict(base); b["tid"] = "hit_b_%d" % i
     hit_a.append(a); hit_b.append(b)
 
-for i, r in enumerate(load("data/datasets/wf4par.jsonl", 16)):
+for i, r in enumerate(load("data/datasets/wf4par.jsonl", 40)):
     rr = dict(r); rr["tid"] = "par_%d" % i
     par.append(rr)
 
