@@ -345,6 +345,7 @@ const CNTKEY = {arr: "arr", step: "dag", hit: "l1", disp: "l2", judge: "las", ex
 
 let nEv = 0;
 let seenSeq = new Set();
+let curGen = null;
 function bump(k) {
   C[k] = (C[k] || 0) + 1;
   const node = CNTKEY[k] || k;
@@ -445,6 +446,19 @@ async function tick() {
     const mySince = since;
     const data = await getJSON(`/events?since=${mySince}&t=${Date.now()}`, 5000);
     if (myRun !== lastRun || mySince !== since) { tickBusy = false; return; }   // 新一轮已开始，丢弃旧批次
+    if (data.gen !== undefined) {
+      if (curGen === null) {
+        curGen = data.gen;
+      } else if (data.gen !== curGen) {
+        // 服务端已切换到新一轮：丢掉旧批次，从头重拉
+        curGen = data.gen;
+        since = 0;
+        QUEUE.length = 0;
+        seenSeq.clear();
+        tickBusy = false;
+        return;
+      }
+    }
     const incoming = data.events || [];
     if (incoming.length) {
       since += incoming.length;

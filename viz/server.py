@@ -97,7 +97,7 @@ def fetch_events():
 
 CONTROL = {"busy": False, "last": "", "mode": "", "step": "", "stop": False, "gen": 0}
 STATUS = {"engines": 0, "updated": 0.0, "epoch": 0, "inflight": []}
-EVENTS = {"items": [], "seq": 0, "updated": 0.0, "run": 0}
+EVENTS = {"items": [], "seq": 0, "updated": 0.0, "run": 0, "gen": 0}
 _EV_LOCK = threading.Lock()
 LOG = []
 _LOG_LOCK = threading.Lock()
@@ -276,6 +276,7 @@ def remote_demo(mode):
     with _EV_LOCK:
         EVENTS["items"] = []
         EVENTS["run"] = EVENTS.get("run", 0) + 1
+        EVENTS["gen"] = EVENTS.get("gen", 0) + 1
     log("开始：派发请求（引擎需已就绪）")
     try:
         rounds = 0
@@ -287,6 +288,7 @@ def remote_demo(mode):
             with _EV_LOCK:
                 EVENTS["items"] = []
                 EVENTS["run"] = EVENTS.get("run", 0) + 1
+                EVENTS["gen"] = EVENTS.get("gen", 0) + 1
             log("执行远端命令：%s" % cmd)
             lines = []
             for line in remote_stream(cmd, stop_flag=aborted):
@@ -563,7 +565,7 @@ class Handler(BaseHTTPRequestHandler):
             # since 作为"已读位置"（第几条），而不是事件里的 seq ——
             # 每轮演示都会清空事件文件、seq 从 1 重新计数，用位置更稳。
             body = json.dumps({"events": cached[since:] if since > 0 else cached,
-                               "total": len(cached)},
+                               "total": len(cached), "gen": EVENTS.get("gen", 0)},
                               ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/status":
