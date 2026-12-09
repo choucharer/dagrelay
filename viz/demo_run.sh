@@ -173,25 +173,44 @@ MIX_TR=/tmp/viz_mixed_trace.csv
 "$CERES_PY" - <<'PY'
 import json, os, datetime
 ROOT = os.environ["CERES_ROOT"]
+
 def load(p, n):
     rows = [json.loads(l) for l in open(os.path.join(ROOT, p), encoding="utf-8") if l.strip()]
     return rows[:n]
-# 普通请求：三种不同指令前缀（tip / solution / plan），让 L2 前缀路由自然分散
-# 普通请求：4 种前缀各 4 条；其中 wf4par 尾部那组前缀最短，用于观察 L2 兜底路由
-plain = (load("data/datasets/dup_g0.jsonl", 4)
-         + load("data/datasets/colo_tip25_wf25.jsonl", 4)
-         + load("data/datasets/colo_colo_sep.jsonl", 4)
-         + load("data/datasets/wf4par.jsonl", 8)[4:])
-dup   = load("data/datasets/dup_g05.jsonl", 12)         # 出现两次 → 第二次命中缓存
-par   = load("data/datasets/wf4par.jsonl", 16)          # 并行重复步 → LAS 提前退出
-rows = []
-for i, r in enumerate(plain):
-    rr = dict(r); rr["tid"] = "plain_%d" % i; rows.append(rr)
-for i, r in enumerate(dup):
-    rr = dict(r); rr["tid"] = "dup_a_%d" % i; rows.append(rr)
-    rr = dict(r); rr["tid"] = "dup_b_%d" % i; rows.append(rr)
-for i, r in enumerate(par):
-    rr = dict(r); rr["tid"] = "par_%d" % i; rows.append(rr)
+
+def chain(row, kinds, tag):
+    """把一行改成链式依赖，并给每步唯一后缀（避免重复证据/缓存误命中）。"""
+    steps = [dict(x) for x in (row.get("steps") or [])][:len(kinds)]
+    out, prev = [], None
+    for k, (st, kind) in enumerate(zip(steps, kinds)):
+        st["kind"] = kind
+        st["deps"] = [] if prev is None else [prev]
+        st["suffix"] = "\n\nStep %d:" % (k + 1) if tag else st.get("suffix")
+        st["reuse_key"] = None
+        prev = st["sid"]
+        out.append(st)
+    rr = dict(row)
+    rr["steps"] = out
+    return rr
+
+plain, hit_a, hit_b, par = [], [], [], []
+for i, r in enumerate(load("data/datasets/colo_colo_sep.jsonl", 12)):
+    rr = chain(r, ["plan", "plan", "plan", "combine"], True)
+    rr["tid"] = "plain_%d" % i
+    plain.append(rr)
+
+for i, r in enumerate(load("data/datasets/colo_tip25_wf25.jsonl", 4)):
+    base = chain(r, ["plan", "solve"], False)   # 两步：plan + solve，无并行兄弟
+    a = dict(base); a["tid"] = "hit_a_%d" % i
+    b = dict(base); b["tid"] = "hit_b_%d" % i
+    hit_a.append(a); hit_b.append(b)
+
+for i, r in enumerate(load("data/datasets/wf4par.jsonl", 16)):
+    rr = dict(r); rr["tid"] = "par_%d" % i
+    par.append(rr)
+
+# 顺序：普通 → 命中第一份 → 并行 → 命中第二份（拉开时间，保证第二次能命中缓存）
+rows = plain + hit_a + par + hit_b
 with open("/tmp/viz_mixed.jsonl", "w", encoding="utf-8") as fh:
     for r in rows:
         fh.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -200,7 +219,8 @@ with open("/tmp/viz_mixed_trace.csv", "w") as fh:
     fh.write("TIMESTAMP\n")
     for i in range(len(rows)):
         fh.write((t0 + datetime.timedelta(seconds=i * 0.05)).strftime("%Y-%m-%d %H:%M:%S.%f") + "\n")
-print("[viz] 混合负载: %d 条（普通 %d / 重复 %d / 并行 %d）" % (len(rows), len(plain), len(dup) * 2, len(par)))
+print("[viz] 混合负载: %d 条（链式全引擎 %d / 命中 %d / 提前退出 %d）"
+      % (len(rows), len(plain), len(hit_a) * 2, len(par)))
 PY
 
 REQS=$("$CERES_PY" -c "print(sum(1 for _ in open('/tmp/viz_mixed.jsonl')))")
