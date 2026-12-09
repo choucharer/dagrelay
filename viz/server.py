@@ -616,15 +616,26 @@ class Handler(BaseHTTPRequestHandler):
                 ctype = "application/json; charset=utf-8"
         elif parsed.path == "/api/stop":
             CONTROL["stop"] = True
+            CONTROL["busy"] = False
+            CONTROL["gen"] = CONTROL.get("gen", 0) + 1
             STATUS["epoch"] = STATUS.get("epoch", 0) + 1
-            log("收到指令：释放引擎（同时中止正在跑的演示/循环）")
-            try:
-                remote_run("cd %s && bash viz/demo_run.sh --stop" % _remote_root(), timeout=120)
-                msg = "已停止引擎与派发器"
-                log("引擎与派发器已停止，GPU 已释放", "ok")
-            except Exception as exc:  # noqa: BLE001
-                msg = "停止失败: %s" % exc
-            body = json.dumps({"ok": True, "msg": msg}, ensure_ascii=False).encode("utf-8")
+            log("收到指令：释放（立即返回，后台清理远端）")
+
+            def _remote_stop():
+                try:
+                    remote_run("pkill -9 -f 'viz/demo_run.sh --demo-only' 2>/dev/null; "
+                               "pkill -9 -f 'Kairos/serving/run_trace.sh' 2>/dev/null; sleep 1",
+                               timeout=30)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    remote_run("cd %s && bash viz/demo_run.sh --stop" % _remote_root(), timeout=120)
+                    log("引擎与派发器已停止，GPU 已释放", "ok")
+                except Exception as exc:  # noqa: BLE001
+                    log("远端清理失败: %s" % exc, "error")
+
+            threading.Thread(target=_remote_stop, daemon=True).start()
+            body = json.dumps({"ok": True, "msg": "已发送释放指令，后台清理中"}, ensure_ascii=False).encode("utf-8")
             ctype = "application/json; charset=utf-8"
         elif parsed.path in ("/", "/index.html"):
             flow = os.path.join(os.path.dirname(os.path.abspath(__file__)), "flow.html")
