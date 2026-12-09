@@ -431,6 +431,7 @@ function resetAll(reason) {
   reqSeq = 0; since = 0; lastEng = -1;
   QUEUE.length = 0;
   seenSeq.clear();
+  nEv = 0; $("n-ev").textContent = 0;
   ["n-arr", "n-step", "n-hit", "n-disp", "n-cut", "n-end"].forEach(id => { $(id).textContent = "0"; });
   $("cardcount").textContent = "逐请求 DAG（全部请求）";
   renderCards();
@@ -450,11 +451,10 @@ async function tick() {
       if (curGen === null) {
         curGen = data.gen;
       } else if (data.gen !== curGen) {
-        // 服务端已切换到新一轮：丢掉旧批次，从头重拉
+        // 服务端已切换到新一轮：彻底清零（计数 / 卡片 / 队列），从头重拉
         curGen = data.gen;
+        resetAll("新一轮");
         since = 0;
-        QUEUE.length = 0;
-        seenSeq.clear();
         tickBusy = false;
         return;
       }
