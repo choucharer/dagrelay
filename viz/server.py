@@ -130,15 +130,43 @@ def events_loop():
         time.sleep(1.0)
 
 
+_LEDGER_CLI = {"cli": None, "lock": threading.Lock()}
+
+
+def _ledger_client():
+    """复用同一条 SSH：每秒一次探测时不再重新握手。"""
+    cli = _LEDGER_CLI["cli"]
+    if cli is not None:
+        try:
+            if cli.get_transport() is not None and cli.get_transport().is_active():
+                return cli
+        except Exception:  # noqa: BLE001
+            pass
+    host = os.environ.get("CERES_VIZ_HOST", "")
+    port = int(os.environ.get("CERES_VIZ_PORT", "22"))
+    user = os.environ.get("CERES_VIZ_USER", "")
+    pw = os.environ.get("CERES_VIZ_PW", "")
+    cli = paramiko.SSHClient()
+    cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    cli.connect(host, port=port, username=user, password=pw, timeout=10,
+                banner_timeout=10, auth_timeout=10, allow_agent=False, look_for_keys=False)
+    _LEDGER_CLI["cli"] = cli
+    return cli
+
+
 def remote_ledger():
     """读派发器 /ledger 的 inflight（当前每台引擎在途请求数）。"""
-    cmd = "curl -s --max-time 3 http://127.0.0.1:8280/ledger"
+    cmd = "curl -s --max-time 2 http://127.0.0.1:8280/ledger"
     try:
-        out = remote_run(cmd, timeout=15).strip()
-        obj = json.loads(out.splitlines()[-1]) if out else {}
+        with _LEDGER_CLI["lock"]:
+            cli = _ledger_client()
+            _in, out, _err = cli.exec_command(cmd, timeout=5)
+            txt = out.read().decode("utf-8", "replace").strip()
+        obj = json.loads(txt.splitlines()[-1]) if txt else {}
         v = obj.get("inflight") or []
         return [int(x) for x in v]
     except Exception:  # noqa: BLE001
+        _LEDGER_CLI["cli"] = None
         return []
 
 
