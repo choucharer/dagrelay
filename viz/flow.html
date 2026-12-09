@@ -384,7 +384,6 @@ function handle(ev) {
     if (st) { st.cut = (ev.skipped || []).length; (ev.skipped || []).forEach(s => st.nodes[s] = {state: "skip"}); }
     spawn("las_cut", "#fbbf24"); setTimeout(() => spawn("cut_done", "#fbbf24"), 320);
   } else if (ev.kind === "req_end") {
-    bump("end");
     const _hits = ev.cache_hit || 0;
     if (_hits) { C.hit += _hits; CNT.l1.textContent = C.hit; spawn("l1_hit", "#22c55e"); }
     const st = curOf(q);
@@ -405,6 +404,9 @@ function handle(ev) {
       const arr = openByQid[q] || []; const p = arr.indexOf(st.key);
       if (p >= 0) arr.splice(p, 1);
     }
+    // "完成"由请求状态派生，天然与"到达"一致
+    C.end = Array.from(reqs.values()).filter(x => x.done).length;
+    CNT.done.textContent = C.end;
     const used = new Set(Object.values((st && st.nodes) || {})
       .filter(n => n && n.state === "done" && n.engine)
       .map(n => portOf(n.engine) || n.engine));
@@ -462,7 +464,7 @@ async function tick() {
     const incoming = data.events || [];
     if (incoming.length) {
       since += incoming.length;
-      for (const ev of incoming) QUEUE.push(ev);
+      for (const ev of incoming) { ev.__gen = data.gen; QUEUE.push(ev); }
     }
   } catch (e) { /* 断线重试 */ }
   finally { tickBusy = false; }
@@ -482,6 +484,7 @@ const PLAY_MS = 55;            // 每 55ms 播一条事件
 function playOne() {
   const ev = QUEUE.shift();
   if (!ev) { renderCards(); return; }
+  if (ev.__gen !== undefined && curGen !== null && ev.__gen !== curGen) return;  // 跨轮事件丢弃
   if (ev.seq !== undefined) {
     if (seenSeq.has(ev.seq)) return;   // 重复投递的事件直接丢弃
     seenSeq.add(ev.seq);
