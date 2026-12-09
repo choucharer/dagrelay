@@ -140,28 +140,28 @@ const PATHS = {
                      [E.x, E.y + E.h / 2]]);
   PATHS.eng_done.push([[E.x + E.w, E.y + E.h / 2],
                        [FNODES.done.x, FNODES.done.y + FNODES.done.h / 2]]);
-  // 引擎处理完 → LAS 判定：从引擎右下侧出线，走下方通道，再向下进入 LAS 顶部
+  // 引擎处理完 → LAS 判定：四台先汇入一条共用竖干，再由单箭头向下进入 LAS 顶部
   const _sx = E.x + E.w;
   const _sy = E.y + E.h - 18;
-  const _chx = 1012 + ei * 16;
-  const _busy = 430 + ei * 6;
-  const _ex = FNODES.las.x + 26 + ei * 22;
+  const TRUNK_X = 1012;
+  const BUS_Y = 436;
+  // 支线：引擎右侧 → 竖干（不带箭头）
   PATHS.eng_las.push([
     [_sx, _sy],
-    [_chx, _sy],
-    [_chx, _busy],
-    [_ex, _busy],
-    [_ex, FNODES.las.y]
+    [TRUNK_X, _sy],
+    [TRUNK_X, BUS_Y]
   ]);
+  void ei;
 });
+
 const EDGES = {};
 const SPAWN_PATHS = {};   // 名字 → 具体路径（eng_done0 等）
 const PENDING_LABELS = [];
-function edge(name, pts, label) {
+function edge(name, pts, label, arrow) {
   const el = document.createElementNS(NS, "path");
   el.setAttribute("d", "M" + pts.map(p => p.join(",")).join(" L"));
   el.setAttribute("class", "edge");
-  el.setAttribute("marker-end", "url(#arw)");
+  if (arrow !== false) el.setAttribute("marker-end", "url(#arw)");
   svg.appendChild(el);
   EDGES[name] = el;
   if (label) PENDING_LABELS.push({pts: pts, label: label});
@@ -185,8 +185,18 @@ edge("l1_hit", PATHS.l1_hit);
 ["8210", "8211", "8212", "8213"].forEach((e, i) => {
   if (PATHS.l2_eng[i]) { edge("l2_eng" + i, PATHS.l2_eng[i]); SPAWN_PATHS["l2_eng" + i] = PATHS.l2_eng[i]; }
   if (PATHS.eng_done[i]) { edge("eng_done" + i, PATHS.eng_done[i]); SPAWN_PATHS["eng_done" + i] = PATHS.eng_done[i]; }
-  if (PATHS.eng_las[i]) { edge("eng_las" + i, PATHS.eng_las[i]); SPAWN_PATHS["eng_las" + i] = PATHS.eng_las[i]; }
+  if (PATHS.eng_las[i]) { edge("eng_las" + i, PATHS.eng_las[i], null, false);
+                          SPAWN_PATHS["eng_las" + i] = [[PATHS.eng_las[i][0], PATHS.eng_las[i][1]],
+                                                      [1012, 436]]; }
 });
+// 共用主干：竖干底部 → 左行 → 向下单箭头进入 LAS 判定顶部
+const LAS_TRUNK = [
+  [1012, 436],
+  [FNODES.las.x + 74, 436],
+  [FNODES.las.x + 74, FNODES.las.y]
+];
+edge("eng_las_trunk", LAS_TRUNK);
+
 edge("las_cut", PATHS.las_cut); edge("cut_done", PATHS.cut_done);
 
 const CNT = {};
