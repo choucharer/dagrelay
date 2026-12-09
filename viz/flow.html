@@ -134,17 +134,24 @@ const PATHS = {
              [FNODES.done.x, FNODES.done.y + FNODES.done.h - 12]],
   l2_eng: [], eng_done: [], eng_las: [],
 };
-["8210", "8211", "8212", "8213"].forEach(e => {
+["8210", "8211", "8212", "8213"].forEach((e, ei) => {
   const E = FNODES["eng" + e];
   PATHS.l2_eng.push([[FNODES.l2.x + FNODES.l2.w, FNODES.l2.y + FNODES.l2.h / 2],
                      [E.x, E.y + E.h / 2]]);
   PATHS.eng_done.push([[E.x + E.w, E.y + E.h / 2],
                        [FNODES.done.x, FNODES.done.y + FNODES.done.h / 2]]);
+  // 引擎处理完 → LAS 判定：从引擎右下侧出线，走下方通道，再向下进入 LAS 顶部
+  const _sx = E.x + E.w;
+  const _sy = E.y + E.h - 18;
+  const _chx = 1012 + ei * 16;
+  const _busy = 430 + ei * 6;
+  const _ex = FNODES.las.x + 26 + ei * 22;
   PATHS.eng_las.push([
-    [E.x, E.y + E.h / 2],
-    [770, E.y + E.h / 2],
-    [770, FNODES.las.y + 22],
-    [FNODES.las.x + FNODES.las.w, FNODES.las.y + 22]
+    [_sx, _sy],
+    [_chx, _sy],
+    [_chx, _busy],
+    [_ex, _busy],
+    [_ex, FNODES.las.y]
   ]);
 });
 const EDGES = {};
