@@ -403,6 +403,14 @@ function handle(ev) {
   } else if (ev.kind === "las_exit") {
     bump("exit"); const st = curOf(q);
     if (st) { st.cut = (ev.skipped || []).length; (ev.skipped || []).forEach(s => st.nodes[s] = {state: "skip"}); }
+    // 触发该步的引擎 → LAS 判定的动画
+    const _judgeEng = st && st.nodes && st.nodes[ev.sid] ? portOf(st.nodes[ev.sid].engine) : "";
+    const _idx = ["8210", "8211", "8212", "8213"].indexOf(_judgeEng);
+    if (_idx >= 0 && PATHS.eng_las[_idx]) {
+      spawn("eng_las" + _idx, "#fbbf24", 0);
+    } else {
+      [0, 1, 2, 3].forEach(i => { if (PATHS.eng_las[i]) spawn("eng_las" + i, "#fbbf24", i * 60); });
+    }
     spawn("las_cut", "#fbbf24"); setTimeout(() => spawn("cut_done", "#fbbf24"), 320);
   } else if (ev.kind === "req_end") {
     const _hits = ev.cache_hit || 0;
@@ -628,7 +636,7 @@ async function statusTick() {
     $("ctl-timer").textContent = "";
   }
 }
-setInterval(statusTick, 3000); statusTick();
+setInterval(statusTick, 1000); statusTick();
 
 /* ===== 日志抽屉 ===== */
 const LOGEL = $("loglist"), LOGCONN = $("logconn"), LOGWRAP = $("logwrap");
