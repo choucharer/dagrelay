@@ -684,6 +684,12 @@ def main():
                         with lock:
                             _LAS_STAT["exit"] += 1
                             _LAS_STAT["skip"] += _rem_now
+                        if _viz is not None and _viz.enabled():
+                            try:
+                                _viz.las_exit(str(r.get("tid") or r.get("qid")), ready[0],
+                                              [x for x in order_sids if x not in done and x != ready[0]])
+                            except Exception:
+                                pass
                         break
 
         dt = time.time() - t_start
