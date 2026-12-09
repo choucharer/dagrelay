@@ -429,7 +429,10 @@ async function tick() {
   if (tickBusy || since < 0) return;
   tickBusy = true;
   try {
-    const data = await getJSON(`/events?since=${since}&t=${Date.now()}`, 5000);
+    const myRun = lastRun;
+    const mySince = since;
+    const data = await getJSON(`/events?since=${mySince}&t=${Date.now()}`, 5000);
+    if (myRun !== lastRun || mySince !== since) { tickBusy = false; return; }   // 新一轮已开始，丢弃旧批次
     const incoming = data.events || [];
     if (incoming.length) {
       since += incoming.length;
