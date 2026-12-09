@@ -183,6 +183,7 @@ edge("l1_hit", PATHS.l1_hit);
 edge("las_cut", PATHS.las_cut); edge("cut_done", PATHS.cut_done);
 
 const CNT = {};
+const FLIGHT = {};
 for (const [id, n] of Object.entries(FNODES)) {
   const g = document.createElementNS(NS, "g");
   g.setAttribute("class", "node");
@@ -198,6 +199,14 @@ for (const [id, n] of Object.entries(FNODES)) {
   const t2 = document.createElementNS(NS, "text");
   t2.setAttribute("x", n.x + 12); t2.setAttribute("y", n.y + 42);
   t2.setAttribute("class", "n2"); t2.textContent = n.s;
+  if (id.indexOf("eng") === 0) {
+    const fl = document.createElementNS(NS, "text");
+    fl.setAttribute("x", n.x + 12); fl.setAttribute("y", n.y + n.h - 12);
+    fl.setAttribute("fill", "#8b949e"); fl.setAttribute("font-size", "12");
+    fl.textContent = "在途 0/8";
+    g.appendChild(fl);
+    FLIGHT[id] = fl;
+  }
   const c = document.createElementNS(NS, "text");
   c.setAttribute("x", n.x + n.w - 12); c.setAttribute("y", n.y + n.h - 12);
   c.setAttribute("fill", "#e6edf3"); c.setAttribute("font-size", "18");
@@ -534,6 +543,15 @@ async function statusTick() {
       lastEpoch = d.epoch;
       resetAll("已停止");
       since = d.event_seq !== undefined ? d.event_seq : 0;
+    }
+    if (Array.isArray(d.inflight)) {
+      Object.keys(FLIGHT).forEach((id, i) => {
+        const port = id.replace("eng", "");
+        const idx = ["8210", "8211", "8212", "8213"].indexOf(port);
+        const v = idx >= 0 ? (d.inflight[idx] || 0) : 0;
+        FLIGHT[id].textContent = "在途 " + v + "/" + (d.guard_cap || 8);
+        FLIGHT[id].setAttribute("fill", v > 0 ? "#fbbf24" : "#8b949e");
+      });
     }
     const eng = d.engines || 0;
     engReady = eng;

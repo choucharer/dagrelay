@@ -96,7 +96,7 @@ def fetch_events():
 
 
 CONTROL = {"busy": False, "last": "", "mode": "", "step": "", "stop": False, "gen": 0}
-STATUS = {"engines": 0, "updated": 0.0, "epoch": 0}
+STATUS = {"engines": 0, "updated": 0.0, "epoch": 0, "inflight": []}
 EVENTS = {"items": [], "seq": 0, "updated": 0.0, "run": 0}
 _EV_LOCK = threading.Lock()
 LOG = []
@@ -130,12 +130,25 @@ def events_loop():
         time.sleep(1.0)
 
 
+def remote_ledger():
+    """读派发器 /ledger 的 inflight（当前每台引擎在途请求数）。"""
+    cmd = "curl -s --max-time 3 http://127.0.0.1:8280/ledger"
+    try:
+        out = remote_run(cmd, timeout=15).strip()
+        obj = json.loads(out.splitlines()[-1]) if out else {}
+        v = obj.get("inflight") or []
+        return [int(x) for x in v]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def status_loop():
     """后台每 5 秒探一次引擎，页面轮询只读缓存，永不阻塞。"""
     while True:
         try:
             n = remote_status()
             STATUS["engines"] = n
+            STATUS["inflight"] = remote_ledger()
             STATUS["updated"] = time.time()
         except Exception as exc:  # noqa: BLE001
             log("状态探测失败: %s" % exc, "warn")
@@ -547,6 +560,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"engines": STATUS["engines"], "busy": CONTROL["busy"],
                                "last": CONTROL["last"], "epoch": STATUS.get("epoch", 0),
                                "event_seq": EVENTS["seq"], "run": EVENTS.get("run", 0),
+                               "inflight": STATUS.get("inflight", []), "guard_cap": 8,
                                "updated": int(time.time() - STATUS["updated"])
                                if STATUS["updated"] else -1},
                               ensure_ascii=False).encode("utf-8")
