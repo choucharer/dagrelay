@@ -273,10 +273,6 @@ def remote_demo(mode):
         return CONTROL.get("gen", 0) != my_gen
 
     STATUS["epoch"] = STATUS.get("epoch", 0) + 1
-    with _EV_LOCK:
-        EVENTS["items"] = []
-        EVENTS["run"] = EVENTS.get("run", 0) + 1
-        EVENTS["gen"] = EVENTS.get("gen", 0) + 1
     log("开始：派发请求（引擎需已就绪）")
     try:
         rounds = 0

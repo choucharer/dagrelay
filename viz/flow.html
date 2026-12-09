@@ -326,6 +326,27 @@ function cardSVG(st) {
 }
 
 function renderCards() {
+  // 计数从请求状态派生，保证与卡片完全一致
+  let arrN = 0, endN = 0, stepN = 0, dispN = 0, hitN = 0, l1N = 0, cutN = 0;
+  reqs.forEach(st => {
+    arrN++; if (st.done) endN++;
+    stepN += (st.startedN || 0);
+    cutN += ((st.cut || 0) > 0 ? 1 : 0);
+    l1N += st.judgeN || 0;
+    Object.values(st.nodes || {}).forEach(n => {
+      if (!n) return;
+      if (n.state === "done") dispN++;
+      if (n.state === "hit") hitN++;
+    });
+  });
+  C.arr = arrN; C.end = endN; C.step = stepN; C.disp = dispN; C.hit = hitN;
+  if (CNT.arr) CNT.arr.textContent = arrN;
+  if (CNT.dag) CNT.dag.textContent = stepN;
+  if (CNT.l1) CNT.l1.textContent = hitN;
+  if (CNT.l2) CNT.l2.textContent = dispN;
+  if (CNT.done) CNT.done.textContent = endN;
+  if (CNT.las) CNT.las.textContent = l1N;
+  if (CNT.cut) CNT.cut.textContent = cutN;
   const keys = Array.from(reqs.keys());
   $("cards").innerHTML = keys.map(k => {
     const st = reqs.get(k);
@@ -359,13 +380,13 @@ function handle(ev) {
     bump("arr");
     const key = q + "#" + (++reqSeq);
     reqs.set(key, {key, qid: q, steps: ev.steps, layers: layersOf(ev.steps),
-                   nodes: {}, dispatched: 0, hit: 0, cut: 0, done: false});
+                   nodes: {}, dispatched: 0, hit: 0, cut: 0, done: false, startedN: 0, judgeN: 0});
     (openByQid[q] = openByQid[q] || []).push(key);
     spawn("arr_dag"); setTimeout(() => spawn("dag_l1"), 300);
   } else if (ev.kind === "step_start") {
     bump("step");
     const st = curOf(q);
-    if (st) { st.nodes[ev.sid] = {state: "run"}; (st.started = st.started || {})[ev.sid] = 1; }
+    if (st) { st.nodes[ev.sid] = {state: "run"}; (st.started = st.started || {})[ev.sid] = 1; st.startedN = (st.startedN || 0) + 1; }
   } else if (ev.kind === "dispatch") {
     bump("disp");
     const st = curOf(q);
@@ -378,7 +399,7 @@ function handle(ev) {
     spawn("l1_l2", "#8b949e");
     if (idx >= 0) spawn("l2_eng" + idx, ENGC[ev.engine] || "#f59e0b", 260);
   } else if (ev.kind === "las_judge") {
-    bump("judge");
+    bump("judge"); { const stj = curOf(q); if (stj) stj.judgeN = (stj.judgeN || 0) + 1; }
   } else if (ev.kind === "las_exit") {
     bump("exit"); const st = curOf(q);
     if (st) { st.cut = (ev.skipped || []).length; (ev.skipped || []).forEach(s => st.nodes[s] = {state: "skip"}); }
