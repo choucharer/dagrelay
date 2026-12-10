@@ -1,4 +1,4 @@
-﻿﻿# 可视化服务看门狗：保证 http://127.0.0.1:8899 随时可用
+﻿# 可视化服务看门狗：保证 http://127.0.0.1:8899 随时可用
 # 每 4 秒检查一次；不可用就（必要时杀进程）重新拉起 viz/server.py
 $ErrorActionPreference = "SilentlyContinue"
 $Root  = Split-Path -Parent $PSScriptRoot
