@@ -164,6 +164,7 @@ def main():
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     interval = 1.0 / max(1e-6, a.rate)
     results = []
+    _WHOLE_CACHE = {}      # 整题精确缓存：question -> pred（B 组基线）
     _RUN_ID = os.environ.get("CERES_RUN_ID") or time.strftime("%Y%m%d-%H%M%S")
 
     def _stamp(r, idx, target):
@@ -201,6 +202,30 @@ def main():
         _verr = validate_workflow(r)
         if _verr:
             raise ValueError("invalid workflow graph: " + "; ".join(_verr))
+        _whole_key = None
+        if os.environ.get("CERES_WHOLE_CACHE", "0") == "1" and not warm:
+            _whole_key = hashlib.sha1(str(r.get("question", "")).encode()).hexdigest()
+            with lock:
+                _wh = _WHOLE_CACHE.get(_whole_key)
+            if _wh is not None:
+                _wh_correct = correct(_wh, r.get("answer"))
+                with lock:
+                    results.append({
+                        "qid": str(r.get("tid") or r.get("qid")), "gold": r.get("answer"),
+                        "pred": _wh, "correct": _wh_correct, "ok": True,
+                        "duration": 0.0, "calls": 0, "cache_hit": 0, "whole_hit": 1,
+                        "request_id": str(r.get("_rid") or ""),
+                        "steps_logical": len(r.get("steps") or []),
+                        "model_attempt": 0, "model_ok": 0, "model_fail": 0,
+                        "e2e_ms": round(1000.0 * (time.time() - float(r.get("_plan_at") or time.time())), 1),
+                        "queue_ms": 0.0, "submit_lag_ms": 0.0,
+                        "url": "", "shape": r.get("shape"), "n_steps": r.get("n_steps")})
+                if _viz is not None and _viz.enabled():
+                    try:
+                        _viz.request_end(str(r.get("tid") or r.get("qid")), 0, 0.0, 0, _wh, True, {})
+                    except Exception:
+                        pass
+                return
         try:
             import transport.client as _tc
             _att0 = dict(_tc._CALL_STAT)
@@ -840,6 +865,7 @@ def main():
                                 "submit_lag_ms": round(1000.0 * (float(r.get("_submit_at") or 0.0)
                                                                 - float(r.get("_plan_at") or 0.0)), 1),
                                 "steps_logical": len(order_sids),
+                                "whole_hit": 0,
                                 "model_attempt": int(_att_d[0]),
                                 "model_ok": int(_att_d[1]),
                                 "model_fail": int(_att_d[2]),
@@ -853,6 +879,9 @@ def main():
                                 # P0-1：本请求的生成 token 总数（供 s/token 指标）
                                 "ctok": int(sum(int((_meta_by_sid.get(_s) or {}).get("completion_tokens") or 0)
                                                 for _s in done))})
+            if _whole_key is not None:
+                with lock:
+                    _WHOLE_CACHE[_whole_key] = pred
 
     def task_type_or(r):
         return r.get("dataset") or r.get("task_type") or ""
