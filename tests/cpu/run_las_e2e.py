@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""LAS 端到端 CPU 验证：真实 frontend(--mode wf) + 本地受控 HTTP 后端。
+"""LAS + 计量端到端 CPU 验证：真实 frontend(--mode wf) + 本地受控 HTTP 后端。
+
+断言两类事实：
+1) 后端实际收到的请求数（行为是否正确）
+2) out.json 的计量字段：steps_logical / model_attempt / cache_hit（计数是否正确）
 
 场景
-  A) 两步串行：s1(solve, deps=[]) → s2(solve, deps=[s1]，指令不同)
-     期望：LAS 不得整图提前交付 → 后端收到 2 次调用
-  B) wf4par 结构：s1(plan) → s2a/s2b(solve，同 reuse_key，deps=[s1]) → s3(combine)
-     期望：只跳过等价的 s2b → 后端收到 3 次调用（s1、s2a、s3）
-  另跑 legacy 模式（CERES_LAS_MODE=legacy）作为对照：
-     A 期望 1 次、B 期望 2 次（旧行为：整图提前退出）
+  A) 两步串行：期望 backend=2，steps_logical=2，model_attempt=2
+  B) wf4par 结构：期望 backend=3（跳过 s2b 但 s3 仍执行），model_attempt=3
+  legacy 对照：A backend=1、B backend=2（旧行为整图提前退出）
 
 运行：
     PYTHONPATH=.:Kairos/serving python tests/cpu/run_las_e2e.py
@@ -28,18 +29,11 @@ HITS = []
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(n).decode("utf-8", "replace")
-        payload = json.loads(body or "{}")
+        payload = json.loads(self.rfile.read(n).decode("utf-8", "replace") or "{}")
         prompt = payload.get("prompt", "")
         HITS.append(prompt)
-        # 给不同步骤不同的答案文本，便于 LAS gate 解析
-        if "Step 2" in prompt or "Final" in prompt:
-            text = "14"
-        elif "again" in prompt:
-            text = "7"
-        else:
-            text = "7"
-        out = {"text": [text], "url": "http://127.0.0.1:%d/engine" % self.server.server_address[1],
+        out = {"text": ["14" if ("Step 2" in prompt or "Refine" in prompt) else "7"],
+               "url": "http://127.0.0.1:%d/engine" % self.server.server_address[1],
                "completion_tokens": 8, "finish_reason": "stop",
                "inflight_max": 0, "wait_ms": 1.0, "gen_ms": 1.0}
         data = json.dumps(out).encode()
@@ -53,7 +47,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def run_case(steps, env_extra, expect_hits, name):
+def run_case(steps, env_extra, expect_hits, expect_fields, name):
     with tempfile.TemporaryDirectory() as td:
         ds = os.path.join(td, "ds.jsonl")
         row = {"qid": name, "tid": name, "question": "How many?", "answer": "14",
@@ -65,8 +59,7 @@ def run_case(steps, env_extra, expect_hits, name):
         srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
         srv.daemon_threads = True
         port = srv.server_address[1]
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             HITS.clear()
             env = dict(os.environ)
@@ -83,12 +76,23 @@ def run_case(steps, env_extra, expect_hits, name):
                    "--max-tokens", "32", "--out", out]
             p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
             got = len(HITS)
-            ok = got == expect_hits
-            print(("  OK   " if ok else "  FAIL ") + "%s: backend calls=%d expect=%d" % (name, got, expect_hits))
-            if not ok:
-                print("    stdout tail:", (p.stdout or "")[-500:])
-                print("    stderr tail:", (p.stderr or "")[-500:])
-            return ok
+            problems = []
+            if got != expect_hits:
+                problems.append("backend calls=%d expect=%d" % (got, expect_hits))
+            try:
+                rec = json.load(open(out, encoding="utf-8"))[0]
+            except Exception as e:                       # noqa: BLE001
+                problems.append("读取 out.json 失败: %s" % e)
+                rec = {}
+            for k, v in expect_fields.items():
+                if rec.get(k) != v:
+                    problems.append("%s=%r expect %r" % (k, rec.get(k), v))
+            if problems:
+                print("  FAIL %s: %s" % (name, "; ".join(problems)))
+                print("    stdout tail:", (p.stdout or "")[-400:])
+                return False
+            print("  OK   %s: backend=%d %s" % (name, got, expect_fields))
+            return True
         finally:
             srv.shutdown()
 
@@ -106,9 +110,17 @@ PAR = [
 
 if __name__ == "__main__":
     ok = True
-    ok &= run_case(SERIAL, {}, 2, "siblings/serial")
-    ok &= run_case(PAR, {}, 3, "siblings/parallel")
-    ok &= run_case(SERIAL, {"CERES_LAS_MODE": "legacy"}, 1, "legacy/serial")
-    ok &= run_case(PAR, {"CERES_LAS_MODE": "legacy"}, 2, "legacy/parallel")
+    ok &= run_case(SERIAL, {}, 2,
+                   {"steps_logical": 2, "model_attempt": 2, "cache_hit": 0},
+                   "siblings/serial")
+    ok &= run_case(PAR, {}, 3,
+                   {"steps_logical": 4, "model_attempt": 3, "cache_hit": 0},
+                   "siblings/parallel")
+    ok &= run_case(SERIAL, {"CERES_LAS_MODE": "legacy"}, 1,
+                   {"steps_logical": 2, "model_attempt": 1},
+                   "legacy/serial")
+    ok &= run_case(PAR, {"CERES_LAS_MODE": "legacy"}, 2,
+                   {"steps_logical": 4, "model_attempt": 2},
+                   "legacy/parallel")
     print("E2E:", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
