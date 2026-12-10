@@ -74,6 +74,37 @@ from transport.client import *
 
 from dispatch.signature import *
 
+def las_equivalent(steps, a, b):
+    """两个步骤是否是"同一子问题的重复"：kind 相同，且 reuse_key 相同或 suffix 相同。"""
+    A, B = steps.get(a) or {}, steps.get(b) or {}
+    if (A.get("kind") or "") != (B.get("kind") or ""):
+        return False
+    ra, rb = (A.get("reuse_key") or ""), (B.get("reuse_key") or "")
+    if ra and rb:
+        return str(ra) == str(rb)
+    sa, sb = (A.get("suffix") or ""), (B.get("suffix") or "")
+    return bool(sa) and sa == sb
+
+
+def las_skip_siblings(steps, ready, sid0):
+    """并行分支：只返回与 sid0 等价的兄弟（这些才可以跳过）。"""
+    return [x for x in ready if x != sid0 and las_equivalent(steps, x, sid0)]
+
+
+def las_can_exit_graph(steps, sid0, done):
+    """单步分支：仅当剩余步全部是"等价兄弟"（且不引入新依赖）时才允许整图提前交付。"""
+    rem = [s for s in steps if s not in done and s != sid0]
+    if not rem:
+        return True
+    done2 = set(done) | {sid0}
+    for s in rem:
+        if not set(steps[s].get("deps") or []) <= done2:
+            return False
+        if not las_equivalent(steps, s, sid0):
+            return False
+    return True
+
+
 def validate_workflow(r):
     """检查工作流图：重复 sid、缺失依赖、环。返回错误列表（空表示合法）。"""
     errs = []
@@ -665,18 +696,27 @@ def main():
                         except Exception:
                             pass
                     if _dec_pair:
-                        _las_final = _txt0
                         _LAS_TRIG["gate_pass"] += 1
+                        _legacy = os.environ.get("CERES_LAS_MODE", "siblings") == "legacy"
+                        _skip_now = ([x for x in order_sids if x not in done and x != _sid0]
+                                     if _legacy else las_skip_siblings(steps, ready, _sid0))
                         with lock:
                             _LAS_STAT["exit"] += 1
-                            _LAS_STAT["skip"] += _rem_pair
+                            _LAS_STAT["skip"] += len(_skip_now)
+                            _LAS_STAT["skip_sib"] = _LAS_STAT.get("skip_sib", 0) + len(_skip_now)
+                        for _x in _skip_now:
+                            done.add(_x)
                         if _viz is not None and _viz.enabled():
                             try:
-                                _viz.las_exit(str(r.get("tid") or r.get("qid")), _sid0,
-                                              [x for x in order_sids if x not in done and x != _sid0])
+                                _viz.las_exit(str(r.get("tid") or r.get("qid")), _sid0, _skip_now)
                             except Exception:
                                 pass
-                        break
+                        if _legacy:
+                            _las_final = _txt0
+                            break
+                        # siblings 模式：只跳过等价兄弟，其余步继续执行
+                        if len(done) < len(steps):
+                            continue
                     # gate 未通过 => 补跑兄弟，保持原语义
                     for _x in ready[1:]:
                         _, _tx = do(_x)
@@ -714,17 +754,22 @@ def main():
                         except Exception:
                             pass
                     if _dec_one:
-                        _las_final = outs.get(ready[0], "")
-                        with lock:
-                            _LAS_STAT["exit"] += 1
-                            _LAS_STAT["skip"] += _rem_now
-                        if _viz is not None and _viz.enabled():
-                            try:
-                                _viz.las_exit(str(r.get("tid") or r.get("qid")), ready[0],
-                                              [x for x in order_sids if x not in done and x != ready[0]])
-                            except Exception:
-                                pass
-                        break
+                        _legacy = os.environ.get("CERES_LAS_MODE", "siblings") == "legacy"
+                        _can_exit = _legacy or las_can_exit_graph(steps, ready[0], done)
+                        if _can_exit:
+                            _las_final = outs.get(ready[0], "")
+                            _skip_now = [x for x in order_sids if x not in done and x != ready[0]]
+                            with lock:
+                                _LAS_STAT["exit"] += 1
+                                _LAS_STAT["skip"] += len(_skip_now)
+                                _LAS_STAT["exit_graph"] = _LAS_STAT.get("exit_graph", 0) + 1
+                            if _viz is not None and _viz.enabled():
+                                try:
+                                    _viz.las_exit(str(r.get("tid") or r.get("qid")), ready[0], _skip_now)
+                                except Exception:
+                                    pass
+                            break
+                        # 不能整图交付：继续执行剩余步骤（不设 _las_final）
 
         dt = time.time() - t_start
         final = outs.get(order_sids[-1], "") or ""
@@ -1053,6 +1098,7 @@ def main():
     print(f"[las_pfx] ema={_LAS_PFX['ema']:.3f} n={_LAS_PFX['n']} w={_las_pfx_w()}", flush=True)
     print(f"[las_exit] mode={_las_enabled() or 'off'} exit={_LAS_STAT['exit']}/"
           f"{_LAS_STAT['n']} skip_steps={_LAS_STAT['skip']} "
+          f"skip_sib={_LAS_STAT.get('skip_sib', 0)} exit_graph={_LAS_STAT.get('exit_graph', 0)} "
           f"theta={os.environ.get('CERES_LAS_THETA', '0.0')}", flush=True)
     print("[las_trig] " + " ".join("%s=%d" % (k, v) for k, v in _LAS_TRIG.items()),
           flush=True)
