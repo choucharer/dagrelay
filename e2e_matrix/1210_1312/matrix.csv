@@ -1,0 +1,2 @@
+group,dataset,rate,reqs,mean,p90,p99,acc,calls_per_req,cache_hits,attempts,whole_hits,attain,outdir
+C,knob60,8,24,0.807,0.967,1.045,66.7,2.333,16,56,0,95.8,/opt/ceres/e2e/MC_knob60_8_1313
