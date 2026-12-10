@@ -402,7 +402,7 @@ def main():
                             else:
                                 agree_obs["diff"] += 1
 
-                if sp.get("kind") in ("vote", "combine") and len(sp["deps"]) >= 2 \
+                if sp.get("kind") == "vote" and len(sp["deps"]) >= 2 \
                         and os.environ.get("CERES_WF_EARLY", "1") == "1":
                     _ans = [extract_answer(outs.get(d, "")) for d in sp["deps"]]
                     _ans = [a for a in _ans if a]
@@ -410,7 +410,7 @@ def main():
                         with lock:
                             early_skips[0] += 1
                         return sid, f"Final answer: {_ans[0]}"
-                if sp.get("kind") in ("vote", "combine") and \
+                if sp.get("kind") == "vote" and \
                         os.environ.get("CERES_WF_VOTE", "0") == "1" and len(sp["deps"]) >= 2:
                     cand = []
                     for d in sp["deps"]:
