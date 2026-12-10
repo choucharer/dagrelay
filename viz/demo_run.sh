@@ -33,17 +33,58 @@ for a in "$@"; do
   esac
 done
 
+
+# ---- 归属校验：只杀"属于本仓库"的进程（共享账号安全）----
+_is_owned() {
+  _pid="$1"
+  [ -d "/proc/$_pid" ] || return 1
+  _cwd=$(readlink "/proc/$_pid/cwd" 2>/dev/null || echo "")
+  case "$_cwd" in
+    "$CERES_ROOT"|"$CERES_ROOT"/*) return 0 ;;
+  esac
+  # 祖先链检查（vLLM EngineCore 等子进程 cwd 可能不在仓库内）
+  _p="$_pid"
+  for _ in 1 2 3 4 5; do
+    _pp=$(awk '{print $4}' "/proc/$_p/stat" 2>/dev/null || echo 0)
+    [ "${_pp:-0}" -le 1 ] && break
+    if tr '\0' ' ' < "/proc/$_pp/cmdline" 2>/dev/null \
+        | grep -qE 'vllm_api_server\.py|start_engines\.sh|run_trace\.sh|demo_run\.sh|preble_balancer\.py'; then
+      return 0
+    fi
+    _p="$_pp"
+  done
+  return 1
+}
+
+owned_kill() {
+  _pat="$1"
+  for _pid in $(pgrep -f "$_pat" 2>/dev/null); do
+    [ "$_pid" = "$$" ] && continue
+    [ "$_pid" = "$PPID" ] && continue
+    if _is_owned "$_pid"; then
+      _st=$(awk '{print $22}' "/proc/$_pid/stat" 2>/dev/null || echo "?")
+      if [ "${STOP_DRY:-0}" = "1" ]; then
+        echo "   [dry-run] would kill pid=$_pid pat=$_pat start=$_st"
+      else
+        kill -9 "$_pid" 2>/dev/null && echo "   killed pid=$_pid ($_pat start=$_st)"
+      fi
+    else
+      echo "   [protect] pid=$_pid 不属于本包（pat=$_pat），跳过"
+    fi
+  done
+}
+
 stop_all() {
   echo "[viz] 停止派发器与引擎..."
-  pkill -9 -f 'preble_balancer\.py' 2>/dev/null
-  pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
-  pkill -9 -f 'vllm_api_server\.py' 2>/dev/null
+  owned_kill 'preble_balancer\.py'
+  owned_kill 'VLLM::EngineCore'
+  owned_kill 'vllm_api_server\.py'
   # 按端口兜底：shim(82xx) 与 vLLM 子进程(92xx)
   local i p sp
   for i in $(seq 0 $((NENG - 1))); do
     p=$((CERES_ENG_BASE + i)); sp=$((9210 + i))
-    pkill -9 -f "vllm_api_server\.py --port $p" 2>/dev/null
-    pkill -9 -f "api_server --port $sp" 2>/dev/null
+    owned_kill "vllm_api_server\.py --port $p"
+    owned_kill "api_server --port $sp"
   done
   sleep 3
   echo "[viz] 剩余进程: $(pgrep -f 'vllm_api_server\.py|VLLM::EngineCore' 2>/dev/null | wc -l)"
@@ -62,7 +103,7 @@ repair_dead_engines() {
         echo "[viz] :$p 健康但不可推理（子进程已死），清理重建"
         pkill -9 -f "vllm_api_server\.py --port $p" 2>/dev/null
         pkill -9 -f "api_server --port $sp" 2>/dev/null
-        pkill -9 -f 'VLLM::EngineCore' 2>/dev/null
+        owned_kill 'VLLM::EngineCore'
         sleep 2
       fi
     fi
