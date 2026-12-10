@@ -124,6 +124,10 @@ def main():
         for line in fh:
             if line.strip():
                 rows.append(json.loads(line))
+    if len(rows) < a.count:
+        print("[engine] ERROR: dataset rows (%d) < requested count (%d); "
+              "trace/dataset 长度不匹配，拒绝静默截断" % (len(rows), a.count), flush=True)
+        sys.exit(2)
     rows = rows[: a.count]
 
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)

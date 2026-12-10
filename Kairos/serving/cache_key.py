@@ -50,13 +50,18 @@ def make_key(mode="prompt", *, prompt="", question="", expert="", fmt="",
     if mode != "struct":
         return prompt
     parts = [
-        "k|v1",
+        "k|v2",
         f"kind={kind}",
         f"sid={step_id}",
         f"exp={norm_text(expert)}",
         f"fmt={norm_text(fmt)}",
         f"q={norm_text(question)}",
         "deps=" + "|".join(answer_norm(x) for x in dep_answers),
+        # P0：有效模型输入（含步骤指令/后缀、上游文本）必须进键，
+        # 否则"同一题、不同步骤指令"会错误复用。
+        "p=" + hashlib.sha1(str(prompt or "").encode("utf-8", "ignore")).hexdigest()[:20],
+        # 原始题面指纹：norm_text 会去掉 +-*/ 等符号，必须另存原串哈希
+        "qh=" + hashlib.sha1(str(question or "").encode("utf-8", "ignore")).hexdigest()[:12],
     ]
     blob = "\x1f".join(parts)
     # 长题面用哈希，避免键过长；保留简短前缀便于排查
