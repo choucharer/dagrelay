@@ -165,6 +165,11 @@ def correct(pred: str, gold: str) -> bool:
     p, g = norm(pred), norm(gold)
     if p is None or g is None:
         return False
+    try:
+        if abs(float(p) - float(g)) < 1e-6:
+            return True
+    except ValueError:
+        pass
     # 表达式类答案：先试符号等价，再退回字符串比较
     if _math_equal(pred, gold):
         return True

@@ -20,6 +20,7 @@ run() {
 export PYTHONPATH="$ROOT:$ROOT/Kairos/serving"
 run "判分/图校验/缓存键/LAS 语义" "$PY" "$ROOT/tests/cpu/test_scoring_graph.py"
 run "整题精确缓存（B 组基线）" "$PY" "$ROOT/tests/cpu/test_whole_cache.py"
+run "combine 语义（不得被同答案捷径跳过）" "$PY" "$ROOT/tests/cpu/test_combine.py"
 run "LAS + 计量 E2E（受控后端）" "$PY" "$ROOT/tests/cpu/run_las_e2e.py"
 run "派发可观测（真实 balancer）" env PYTHONPATH="$ROOT:$ROOT/vendor/preble_src/_stubs:$ROOT/vendor/preble_src/preble" "$PY" "$ROOT/tests/cpu/test_balancer_obs.py"
 run "report_metrics 缺测/标签/重置" "$PY" "$ROOT/tests/cpu/test_report_metrics.py"
