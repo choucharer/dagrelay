@@ -106,32 +106,43 @@ run_one() {  # run_one <group> <dataset> <rate> <reqs>
   local rc=$?
   local outdir
   outdir=$(ls -1dt "$ROOT/e2e/${tag}_"* 2>/dev/null | head -1)
-  local sum="$outdir/summary.txt" flog="$outdir/frontend.log"
-  local mean p90 p99 acc attr calls hits att wh
-  mean=$(grep -m1 -oE '^mean=[0-9.]+s' "$sum" 2>/dev/null | grep -oE '[0-9.]+')
-  p90=$(grep -m1 -oE 'p90=[0-9.]+s' "$sum" 2>/dev/null | grep -oE '[0-9.]+')
-  p99=$(grep -m1 -oE 'p99=[0-9.]+s' "$sum" 2>/dev/null | grep -oE '[0-9.]+')
-  acc=$(grep -m1 -oE 'acc=[0-9.]+%' "$sum" 2>/dev/null | grep -oE '[0-9.]+')
-  attr=$(grep -m1 -oE 'attain= *[0-9.]+%' "$sum" 2>/dev/null | grep -oE '[0-9.]+')
-  calls=$(grep -oE 'calls_per_req=[0-9.]+' "$flog" 2>/dev/null | tail -1 | cut -d= -f2)
-  hits=$(grep -oE '\[wf_cache\] hits=[0-9]+' "$flog" 2>/dev/null | tail -1 | grep -oE '[0-9]+')
-  att=$(grep -oE 'attempt=[0-9]+' "$flog" 2>/dev/null | tail -1 | cut -d= -f2)
-  wh=$("$CERES_PY" - "$outdir" <<'PY'
-import json, os, sys
+  local metrics
+  metrics=$("$CERES_PY" - "$outdir" <<'PY'
+import json, os, re, sys
 d = sys.argv[1]
-p = os.path.join(d, "wf.json") if d else ""
-n = 0
-if p and os.path.isfile(p):
+
+def first(path, pat):
     try:
-        rows = json.load(open(p, encoding="utf-8"))
-        n = sum(int(x.get("whole_hit") or 0) for x in rows)
-    except Exception:
+        for ln in open(path, encoding="utf-8", errors="replace"):
+            m = re.search(pat, ln)
+            if m:
+                return m.group(1)
+    except OSError:
         pass
-print(n)
+    return ""
+
+summ = os.path.join(d, "summary.txt")
+fl = os.path.join(d, "frontend.log")
+mean = first(summ, r"^mean=([0-9.]+)s")
+p90 = first(summ, r"\bp90=([0-9.]+)s")
+p99 = first(summ, r"\bp99=([0-9.]+)s")
+acc = first(summ, r"acc=([0-9.]+)%")
+attr = first(summ, r"attain=\s*([0-9.]+)%")
+calls = first(fl, r"calls_per_req=([0-9.]+)")
+hits = first(fl, r"\[wf_cache\] hits=([0-9]+)")
+att = first(fl, r"attempt=([0-9]+)")
+wh = 0
+try:
+    rows = json.load(open(os.path.join(d, "wf.json"), encoding="utf-8"))
+    wh = sum(int(x.get("whole_hit") or 0) for x in rows)
+except Exception:
+    pass
+print(",".join([mean or "", p90 or "", p99 or "", acc or "", calls or "",
+                hits or "", att or "", str(wh), attr or ""]))
 PY
 )
-  echo "$g,$ds,$rate,$reqs,${mean:-},${p90:-},${p99:-},${acc:-},${calls:-},${hits:-},${att:-},${wh:-},${attr:-},$outdir" >> "$CSV"
-  echo "  [$g] $ds @${rate}tps reqs=$reqs rc=$rc mean=${mean:-?} p90=${p90:-?} p99=${p99:-?} acc=${acc:-?}% calls=${calls:-?} hits=${hits:-?} att=${att:-?} whole=${wh:-?}"
+  echo "$g,$ds,$rate,$reqs,$metrics,$outdir" >> "$CSV"
+  echo "  [$g] $ds @${rate}tps reqs=$reqs rc=$rc metrics=$metrics"
 }
 
 echo "== 矩阵输出目录: $OUT_ROOT"
