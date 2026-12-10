@@ -164,6 +164,13 @@ def main():
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     interval = 1.0 / max(1e-6, a.rate)
     results = []
+    _RUN_ID = os.environ.get("CERES_RUN_ID") or time.strftime("%Y%m%d-%H%M%S")
+
+    def _stamp(r, idx, target):
+        """记录计划到达 / 实际提交 / 唯一 request_id。"""
+        r["_plan_at"] = target
+        r["_submit_at"] = time.time()
+        r["_rid"] = "%s-%04d" % (_RUN_ID, idx)
 
     def _use_orch(qid: str) -> bool:
         """选择性路由：只有一部分题走编排。
@@ -814,6 +821,16 @@ def main():
                                 "url": _url_list,
                                 "cache_hit": int(_hits_local[0]),
                                 # P1：逻辑步骤 / 真实模型尝试 分开记录
+                                "request_id": str(r.get("_rid") or ""),
+                                "plan_at": round(float(r.get("_plan_at") or 0.0), 6),
+                                "submit_at": round(float(r.get("_submit_at") or 0.0), 6),
+                                "worker_start": round(float(r.get("_worker_start") or 0.0), 6),
+                                "done_at": round(time.time(), 6),
+                                "e2e_ms": round(1000.0 * (time.time() - float(r.get("_plan_at") or time.time())), 1),
+                                "queue_ms": round(1000.0 * (float(r.get("_worker_start") or 0.0)
+                                                          - float(r.get("_submit_at") or 0.0)), 1),
+                                "submit_lag_ms": round(1000.0 * (float(r.get("_submit_at") or 0.0)
+                                                                - float(r.get("_plan_at") or 0.0)), 1),
                                 "steps_logical": len(order_sids),
                                 "model_attempt": int(_att_d[0]),
                                 "model_ok": int(_att_d[1]),
@@ -991,6 +1008,11 @@ def main():
     lock = threading.Lock()
 
     def safe_run(r):
+        if "_submit_at" not in r:
+            r["_submit_at"] = time.time()
+            r["_plan_at"] = r["_submit_at"]
+            r["_rid"] = "%s-%04d" % (_RUN_ID, len(results))
+        r["_worker_start"] = time.time()
         try:
             run_one(r)
         except Exception as e:                     # 单条失败不拖垮整轮
@@ -1047,16 +1069,18 @@ def main():
         targets = [t0 + (x - base) for x in offs]
         if a.concurrency > 1:
             with ThreadPoolExecutor(max_workers=a.concurrency) as pool:
-                for r, target in zip(rows, targets):
+                for _i, (r, target) in enumerate(zip(rows, targets)):
                     now = time.time()
                     if target > now:
                         time.sleep(target - now)
+                    _stamp(r, _i, target)
                     pool.submit(safe_run, r)
         else:
-            for r, target in zip(rows, targets):
+            for _i, (r, target) in enumerate(zip(rows, targets)):
                 now = time.time()
                 if target > now:
                     time.sleep(target - now)
+                _stamp(r, _i, target)
                 safe_run(r)
     elif a.concurrency > 1:
         with ThreadPoolExecutor(max_workers=a.concurrency) as pool:
@@ -1065,6 +1089,7 @@ def main():
                 now = time.time()
                 if target > now:
                     time.sleep(target - now)
+                _stamp(r, i, target)
                 pool.submit(safe_run, r)
     else:
         for i, r in enumerate(rows):
@@ -1072,12 +1097,19 @@ def main():
             now = time.time()
             if target > now:
                 time.sleep(target - now)
+            _stamp(r, i, target)
             safe_run(r)
 
     with open(a.out, "w", encoding="utf-8") as fh:
         json.dump(results, fh, ensure_ascii=False)
 
     n = len(results)
+    _e2e = sorted(x["e2e_ms"] for x in results if x.get("e2e_ms") is not None)
+    if _e2e:
+        _m = len(_e2e)
+        print("[latency] plan2done mean=%.1fms p90=%.1fms p99=%.1fms max=%.1fms n=%d"
+              % (sum(_e2e) / _m, _e2e[int(0.9 * (_m - 1))], _e2e[int(0.99 * (_m - 1))],
+                 _e2e[-1], _m), flush=True)
     acc = 100.0 * sum(1 for x in results if x["correct"]) / max(1, n)
     durs = sorted(x["duration"] for x in results if x.get("duration") is not None)
     calls = sum(x["calls"] for x in results) / max(1, n)
