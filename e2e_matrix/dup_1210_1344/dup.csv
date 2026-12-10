@@ -1,6 +1,0 @@
-group,dataset,rate,reqs,mean,p90,p99,acc,calls_per_req,cache_hits,attempts,whole_hits,attain,outdir
-A,dup_g05,12,24,3.324,3.933,4.673,0.0,6.000,0,144,0,0.0,/opt/ceres/e2e/DAdup_1344
-B,dup_g05,12,24,2.128,3.509,5.189,0.0,4.000,0,96,8,33.3,/opt/ceres/e2e/DBdup_1344
-C,dup_g05,12,24,2.073,3.685,5.305,0.0,3.583,58,86,0,37.5,/opt/ceres/e2e/DCdup_1345
-D,dup_g05,12,24,1.925,4.448,5.129,0.0,3.458,61,83,0,41.7,/opt/ceres/e2e/DDdup_1345
-E,dup_g05,12,24,1.994,3.847,5.308,0.0,3.667,56,88,0,37.5,/opt/ceres/e2e/DEdup_1345
