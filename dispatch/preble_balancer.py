@@ -293,6 +293,12 @@ def generate(req: dict):
         print(f"[preble] select 失败 {type(e).__name__}: {e}", flush=True)
         idx = STATS["n"] % N
     idx = int(idx) % N
+    # P1 可观测：前缀候选（按前缀命中率排序的前 4 个）
+    try:
+        _cand = sorted(range(N), key=lambda _i: -(hit_rates[_i] if hit_rates else 0))[:4]
+        _cand_rates = [round(float(hit_rates[_i]), 3) if hit_rates else 0.0 for _i in _cand]
+    except Exception:                  # noqa: BLE001
+        _cand, _cand_rates = [idx], [0.0]
     # LEDGER（②）：记住 Preble **本次选择**的引擎。
     # Preble 在 select_runtime 里已按这个引擎 +1（least 的 outstanding、
     # custom 的 current_decode_lengths_per_gpu），而 finish_request 按
@@ -342,6 +348,7 @@ def generate(req: dict):
         STATS["guard_ledger_fix"] += (1 if moved else 0)
 
     INFLIGHT[idx] += 1
+    _infl_dispatch = list(INFLIGHT)
     if POLICY_NAME == "topo":
         _rem = _parse_remaining(req.get("signature"))
         with TOPO_LOCK:
@@ -381,6 +388,7 @@ def generate(req: dict):
         ok, err_kind, err_msg = False, "other", "%s: %s" % (type(e).__name__, e)
     finally:
         INFLIGHT[idx] -= 1
+        _infl_done = list(INFLIGHT)
         if POLICY_NAME == "topo":
             _rem = _parse_remaining(req.get("signature"))
             with TOPO_LOCK:
@@ -474,10 +482,19 @@ def generate(req: dict):
         # 超时用 504，其余用 502 —— 让状态码本身就能被判类（不必解析响应体）
         _code = 504 if err_kind == "timeout" else 502
         return JSONResponse({"ok": False, "error": err_msg, "err_kind": err_kind,
-                             "engine": idx, "url": RUNTIMES[idx]}, status_code=_code)
+                             "engine": idx, "url": RUNTIMES[idx],
+                             "preble_pick": int(sel_idx), "final_pick": int(idx),
+                             "guard_over": bool(idx != sel_idx),
+                             "inflight_dispatch": _infl_dispatch},
+                            status_code=_code)
 
     return JSONResponse({
         "ok": True, "text": [txt], "url": RUNTIMES[idx],
+        # P1 三态：前缀候选 / 上游 Preble 选择 / 护栏后的最终引擎
+        "dispatch_cand": _cand, "cand_rates": _cand_rates,
+        "preble_pick": int(sel_idx), "final_pick": int(idx),
+        "guard_over": bool(idx != sel_idx),
+        "inflight_dispatch": _infl_dispatch, "inflight_done": _infl_done,
         "finish_reason": out.get("finish_reason"),
         "completion_tokens": out.get("completion_tokens"),
         "preble_runtime": idx, "preble_policy": POLICY_NAME,
