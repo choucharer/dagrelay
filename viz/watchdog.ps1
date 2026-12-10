@@ -1,10 +1,10 @@
 ﻿﻿# 可视化服务看门狗：保证 http://127.0.0.1:8899 随时可用
 # 每 4 秒检查一次；不可用就（必要时杀进程）重新拉起 viz/server.py
 $ErrorActionPreference = "SilentlyContinue"
-$Root  = "D:\codex\2026-10-08\wo"
+$Root  = Split-Path -Parent $PSScriptRoot
 $Port  = 8899
-$Script = Join-Path $Root "work\viz_server.py"
-$LogFile = Join-Path $Root "work\_viz_watchdog.log"
+$Script = Join-Path $Root "viz\server.py"
+$LogFile = Join-Path $PSScriptRoot "_viz_watchdog.log"
 
 function Write-WD([string]$msg) {
   $line = "{0} {1}" -f (Get-Date -Format "HH:mm:ss"), $msg

@@ -598,7 +598,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"engines": STATUS["engines"], "busy": CONTROL["busy"],
                                "last": CONTROL["last"], "epoch": STATUS.get("epoch", 0),
                                "event_seq": EVENTS["seq"], "run": EVENTS.get("run", 0),
-                               "inflight": STATUS.get("inflight", []), "guard_cap": 8,
+                               "inflight": STATUS.get("inflight", []),
+                               "guard_cap": int(os.environ.get("CERES_GUARD_CAP", "8")),
                                "updated": int(time.time() - STATUS["updated"])
                                if STATUS["updated"] else -1},
                               ensure_ascii=False).encode("utf-8")

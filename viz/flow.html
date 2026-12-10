@@ -392,11 +392,12 @@ function bump(k) {
 function curOf(q) { const a = openByQid[q] || []; return a.length ? reqs.get(a[a.length - 1]) : null; }
 
 function handle(ev) {
-  const q = ev.qid;
+  // 并发同题配对：优先用唯一 request_id（rid），显示仍用题目 id
+  const q = ev.rid || ev.qid;
   if (ev.kind === "req_start") {
     bump("arr");
     const key = q + "#" + (++reqSeq);
-    reqs.set(key, {key, qid: q, steps: ev.steps, layers: layersOf(ev.steps),
+    reqs.set(key, {key, qid: (ev.tid || ev.qid || q), steps: ev.steps, layers: layersOf(ev.steps),
                    nodes: {}, dispatched: 0, hit: 0, cut: 0, done: false, startedN: 0, judgeN: 0});
     (openByQid[q] = openByQid[q] || []).push(key);
     spawn("arr_dag"); setTimeout(() => spawn("dag_l1"), 300);
