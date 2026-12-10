@@ -194,6 +194,11 @@ def main():
         _verr = validate_workflow(r)
         if _verr:
             raise ValueError("invalid workflow graph: " + "; ".join(_verr))
+        try:
+            import transport.client as _tc
+            _att0 = dict(_tc._CALL_STAT)
+        except Exception:                      # noqa: BLE001
+            _tc, _att0 = None, {"attempt": 0, "ok": 0, "fail": 0}
         steps = {x["sid"]: x for x in r["steps"]}
         order_sids = [x["sid"] for x in r["steps"]]
         if _viz is not None and _viz.enabled():
@@ -795,12 +800,24 @@ def main():
                             _url_seq.append(str(_u).rsplit(":", 1)[-1])
                 _url_list = ",".join(_url_seq) if _url_seq else ""
 
+                try:
+                    _att = dict(_tc._CALL_STAT) if _tc is not None else {"attempt": 0, "ok": 0, "fail": 0}
+                    _att_d = (_att["attempt"] - _att0["attempt"],
+                              _att["ok"] - _att0["ok"],
+                              _att["fail"] - _att0["fail"])
+                except Exception:              # noqa: BLE001
+                    _att_d = (0, 0, 0)
                 results.append({"qid": str(r.get("tid") or r.get("qid")), "gold": r.get("answer"),
                                 "pred": pred, "correct": correct(pred, r.get("answer")),
                                 "ok": True, "duration": dt, "calls": calls,
                                 "shape": r.get("shape"), "n_steps": r.get("n_steps"),
                                 "url": _url_list,
                                 "cache_hit": int(_hits_local[0]),
+                                # P1：逻辑步骤 / 真实模型尝试 分开记录
+                                "steps_logical": len(order_sids),
+                                "model_attempt": int(_att_d[0]),
+                                "model_ok": int(_att_d[1]),
+                                "model_fail": int(_att_d[2]),
                                 "sub_agree": (round(agree_obs["same"] / agree_obs["n"], 3)
                                               if agree_obs["n"] else None),
                                 "sub_combines": agree_obs["n"],
@@ -1087,9 +1104,15 @@ def main():
     # 结构上无法反映缓存收益。results_hits[0] 是 do() 里命中缓存时累加的。
     print(f"[wf_cache] hits={results_hits[0]} n_req={n}", flush=True)
     _nn = max(1, n)
+    try:
+        import transport.client as _tc2
+        _cs = dict(_tc2._CALL_STAT)
+    except Exception:                          # noqa: BLE001
+        _cs = {"attempt": 0, "ok": 0, "fail": 0}
     print(f"[llm_stat] calls={_LLM_STAT['calls']} "
           f"calls_per_req={_LLM_STAT['calls']/_nn:.3f} "
-          f"ctok={_LLM_STAT['ctok']} ctok_per_req={_LLM_STAT['ctok']/_nn:.1f}",
+          f"ctok={_LLM_STAT['ctok']} ctok_per_req={_LLM_STAT['ctok']/_nn:.1f} "
+          f"attempt={_cs['attempt']} ok={_cs['ok']} fail={_cs['fail']}",
           flush=True)
     _kp, _kq = _cost_pct(_COST["key"])
     _gp, _gq = _cost_pct(_COST["get"])

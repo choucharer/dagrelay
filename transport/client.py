@@ -32,6 +32,10 @@ def _req_timeout() -> float:
         v = 120.0
     return v if v > 0 else 120.0
 
+# 真实模型调用计数（P1 计量）：attempt=发出的请求，ok=成功，fail=失败
+_CALL_STAT = {"attempt": 0, "ok": 0, "fail": 0}
+
+
 class BackendError(RuntimeError):
     """上游（派发器/引擎）明确返回失败时抛出，携带 err_kind 以区分 timeout/backend。"""
 
@@ -119,15 +123,21 @@ def ask_direct(balancer_url: str, prompt: str, max_tokens: int, sig: str,
     stops = stop if stop is not None else _stop_list()
     if stops:
         body["stop"] = stops
-    if os.environ.get("CERES_TRANSPORT", "direct") == "kafka":
-        global _KAFKA
-        with _KAFKA_LOCK:
-            if _KAFKA is None:
-                from transport.kafka.transport import KafkaRequester
-                _KAFKA = KafkaRequester()
-        out = _KAFKA.call(body)
-    else:
-        out = _post(balancer_url.rstrip("/") + "/generate", body)
+    _CALL_STAT["attempt"] += 1
+    try:
+        if os.environ.get("CERES_TRANSPORT", "direct") == "kafka":
+            global _KAFKA
+            with _KAFKA_LOCK:
+                if _KAFKA is None:
+                    from transport.kafka.transport import KafkaRequester
+                    _KAFKA = KafkaRequester()
+            out = _KAFKA.call(body)
+        else:
+            out = _post(balancer_url.rstrip("/") + "/generate", body)
+    except Exception:
+        _CALL_STAT["fail"] += 1
+        raise
+    _CALL_STAT["ok"] += 1
     dt = time.time() - t0
     # C2：观测 L2 前缀命中率（只有 Preble 派发器的响应带这个字段）
     from decide.gate import _las_pfx_observe, _las_note_queue
