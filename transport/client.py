@@ -145,6 +145,13 @@ def ask_direct(balancer_url: str, prompt: str, max_tokens: int, sig: str,
     _las_note_queue(out.get("inflight_max"))
     return (out.get("text") or [""])[0], dt, {
         "url": out.get("url", ""),
+        # P1 可观测：派发三态与在途快照（非 Preble 后端时为空）
+        "dispatch_cand": out.get("dispatch_cand"),
+        "preble_pick": out.get("preble_pick"),
+        "final_pick": out.get("final_pick"),
+        "guard_over": out.get("guard_over"),
+        "inflight_dispatch": out.get("inflight_dispatch"),
+        "inflight_done": out.get("inflight_done"),
         "preble_hit_rates": out.get("preble_hit_rates"),
         "preble_highest": out.get("preble_highest"),
         "finish_reason": out.get("finish_reason"),

@@ -822,6 +822,14 @@ def main():
                                 "cache_hit": int(_hits_local[0]),
                                 # P1：逻辑步骤 / 真实模型尝试 分开记录
                                 "request_id": str(r.get("_rid") or ""),
+                                "preble_pick_seq": ",".join(
+                                    str((_meta_by_sid.get(_s) or {}).get("preble_pick") or "")
+                                    for _s in order_sids if _s in done).strip(","),
+                                "final_pick_seq": ",".join(
+                                    str((_meta_by_sid.get(_s) or {}).get("final_pick") or "")
+                                    for _s in order_sids if _s in done).strip(","),
+                                "guard_over_n": sum(1 for _s in done
+                                                    if (_meta_by_sid.get(_s) or {}).get("guard_over")),
                                 "plan_at": round(float(r.get("_plan_at") or 0.0), 6),
                                 "submit_at": round(float(r.get("_submit_at") or 0.0), 6),
                                 "worker_start": round(float(r.get("_worker_start") or 0.0), 6),
