@@ -114,6 +114,24 @@ def run_mbpp(pred: str, tests, setup: str = "", timeout: float = 6.0) -> bool:
     except Exception:
         return False
 
+def _value(x):
+    """把答案解析成数值：支持整数、小数、分数（a/b，含负数），其它返回 None。"""
+    import re as _re
+    if x is None:
+        return None
+    t = str(x).strip()
+    m = _re.search(r"####\s*(-?[\d,.]+(?:/\d+)?)", t)
+    if m:
+        t = m.group(1)
+    t = t.replace(",", "").replace("$", "").strip()
+    m = _re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*/\s*(-?\d+(?:\.\d+)?)", t)
+    if m:
+        a, b = float(m.group(1)), float(m.group(2))
+        return None if abs(b) < 1e-12 else a / b
+    m = _re.fullmatch(r"-?\d+(?:\.\d+)?", t)
+    return float(t) if m else None
+
+
 def correct(pred: str, gold: str) -> bool:
     if pred is None or gold is None:
         return False
@@ -132,26 +150,21 @@ def correct(pred: str, gold: str) -> bool:
     if _m:
         g_norm = _m.group(1).replace(",", "").rstrip(".")
         p_norm = norm(pred)
-        if p_norm is not None:
-            try:
-                if abs(float(p_norm) - float(g_norm)) < 1e-6:
-                    return True
-            except ValueError:
-                pass
+        pv, gv = _value(pred), _value(g_norm)
+        if pv is not None and gv is not None:
+            return abs(pv - gv) < 1e-6
         # FINAL_ANSWER_ONLY：gold 带 #### 时，**只能**按最终数值判分。
         # 修复前的缺陷：比较失败后会掉进下面的 norm(gold)，而 norm() 取全文
         # **第一个**数字（形如 "### sold 48/2 = ... #### 72" 会取到 48），
         # 于是 "预测48 vs 最终72" 被判成**对**。
         # 例：gold 前文 48、最终 72、预测 48 → 必须判错。
         return False
+    pv, gv = _value(pred), _value(gold)
+    if pv is not None and gv is not None:
+        return abs(pv - gv) < 1e-6
     p, g = norm(pred), norm(gold)
     if p is None or g is None:
         return False
-    try:
-        if abs(float(p) - float(g)) < 1e-6:
-            return True
-    except ValueError:
-        pass
     # 表达式类答案：先试符号等价，再退回字符串比较
     if _math_equal(pred, gold):
         return True

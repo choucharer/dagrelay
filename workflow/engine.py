@@ -74,6 +74,33 @@ from transport.client import *
 
 from dispatch.signature import *
 
+def validate_workflow(r):
+    """检查工作流图：重复 sid、缺失依赖、环。返回错误列表（空表示合法）。"""
+    errs = []
+    steps = {x.get("sid"): x for x in (r.get("steps") or [])}
+    if len(steps) != len(r.get("steps") or []):
+        errs.append("duplicate sid")
+    for sid, sp in steps.items():
+        for d in (sp.get("deps") or []):
+            if d not in steps:
+                errs.append("missing dep %s->%s" % (sid, d))
+    indeg = {sid: len([d for d in (sp.get("deps") or []) if d in steps])
+             for sid, sp in steps.items()}
+    ready = [sid for sid, v in indeg.items() if v == 0]
+    seen = 0
+    while ready:
+        s0 = ready.pop()
+        seen += 1
+        for sid, sp in steps.items():
+            if s0 in (sp.get("deps") or []):
+                indeg[sid] -= 1
+                if indeg[sid] == 0:
+                    ready.append(sid)
+    if seen != len(steps):
+        errs.append("cycle")
+    return errs
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", required=True)
@@ -129,6 +156,9 @@ def main():
 
         结构由调用方（数据集里的 DAG）直接给出，DyFlow 只做"翻译"，不额外调用模型。
         """
+        _verr = validate_workflow(r)
+        if _verr:
+            raise ValueError("invalid workflow graph: " + "; ".join(_verr))
         steps = {x["sid"]: x for x in r["steps"]}
         order_sids = [x["sid"] for x in r["steps"]]
         if _viz is not None and _viz.enabled():
