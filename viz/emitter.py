@@ -41,6 +41,14 @@ def reset():
         pass
 
 
+_CTX = threading.local()
+
+
+def set_request(rid):
+    """当前线程正在处理的 request_id（事件自动带上，便于并发同题配对）。"""
+    _CTX.rid = str(rid or "")
+
+
 def _emit(_kind, **kw):
     if not _ENABLED:
         return
@@ -48,6 +56,9 @@ def _emit(_kind, **kw):
         with _LOCK:
             _SEQ[0] += 1
             rec = {"seq": _SEQ[0], "t": round(time.time() - _T0, 3), "kind": _kind}
+            _rid = getattr(_CTX, "rid", "")
+            if _rid:
+                rec["rid"] = _rid
             rec.update(kw)
             line = json.dumps(rec, ensure_ascii=False, default=str)
             with open(_PATH, "a", encoding="utf-8") as fh:

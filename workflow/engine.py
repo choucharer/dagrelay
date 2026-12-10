@@ -858,6 +858,11 @@ def main():
         return r.get("dataset") or r.get("task_type") or ""
 
     def run_one(r, warm=False):
+        if _viz is not None and _viz.enabled():
+            try:
+                _viz.set_request(str(r.get("_rid") or ""))
+            except Exception:
+                pass
         if a.mode == "wf" and r.get("steps"):
             return run_workflow(r, warm=warm)
         qid = str(r.get("qid", ""))
