@@ -1,27 +1,41 @@
-# v5 实验数据（汇总，原始日志留在实验机）
+# v5 报告说明（在 v4 基础上小幅修订）
 
-## 运行配置
+## 版本
 
-- 机器：2×H100 80GB，4 × vLLM 实例（Llama-3-8B-Instruct，FP8，max-num-seqs=8）
-- 前端：HTTP 直连派发器（`CERES_TRANSPORT=direct`），静态 DAG（`CERES_WF_PLAN_MODE=static`），LAS 关闭（除 LAS 质量实验）
-- 组别：
-  - A 无答案缓存 + Least
-  - B 整题精确缓存 + Least（`CERES_WHOLE_CACHE=1`）
-  - C 步骤精确缓存 + Least
-  - D 步骤精确缓存 + 同栈 Preble（`PREBLE_FEED_HITS=0`、`PREBLE_GUARD=0`）
-  - E 步骤精确缓存 + 同栈 Preble（`PREBLE_FEED_HITS=1`、`PREBLE_GUARD=1`）
-- 负载：
-  - knob60：120 条 / 118 独立整题 / 360 步 / 208 种子问题 / **跨题共享子问题 57 个**
-  - wf200：200 条 / 200 独立整题 / 0 跨题共享（混合 1/2/4 步 DAG 对照）
-  - dup_g05：24 条 / 12 独立整题（整题重复 50%），参考答案为空，只用于延迟/调用数对比
-- 速率：knob60/wf200 各 8 / 16 / 32 req/s；dup_g05 12 req/s
-- 指标：`mean/p90/p99` 为请求端到端（计划到达→完成）；`calls/req` 为逻辑执行步数；
-  `cache_hits` 为 L1 步骤命中；`attempts` 为真实模型请求数；`whole_hits` 为整题缓存命中；
-  `attain` 为 SLO 达标率（分母=全部发出请求）
+- 报告正文：`DAGRelay_评估报告_v5.docx`
+- 基线版本：v4（已认可）。**v4 的章节、表格与图保持原样**；v5 仅追加 4 处经实测验证的内容，并在文末给出勘误附录。
+- 代码版本：main @ a7258d3
 
-## 文件
+## v5 新增内容
 
-- `matrix_knob_wf200.csv`：主矩阵 30 次运行（A–E × 2 负载 × 3 速率）
-- `matrix_dup_g05.csv`：受控重复负载补充 5 次（A–E @12 req/s）
-- `matrix_summary.md`：`tests/gpu/summarize_matrix.py` 生成的汇总与关键对比
-- `las_quality.md`：LAS 关闭 / 旧语义 / 新语义的逐题配对结果
+| 位置 | 内容 |
+|---|---|
+| 1.1 / 1.3 | 补充代码版本与 3 个 v5 负载（knob60、wf200、wf200+共享前缀） |
+| 2 | 补充 knob60 的 DAG 形状（3 步 / 3.00 调用） |
+| 3.2 | 高前缀共享负载下的派发兜底（C/D/E × 8/16/32 req/s） |
+| 4.2 | 跨题共享子问题：整题缓存 vs 步骤缓存的独立贡献 |
+| 6.2 | LAS 语义勘误与 50 题质量配对 |
+| 8 | 追加结论（6)(7)(8) |
+| 附录 A | v4 表格勘误（表 3/4/5/6） |
+
+## 数据文件
+
+- `matrix_knob_wf200.csv`：A–E × knob60/wf200 × 8/16/32 req/s（30 次运行）
+- `matrix_dup_g05.csv`：A–E × dup_g05 @12 req/s（5 次，整题重复 50%）
+- `prefix_share.csv`：C/D/E × wf200+5KB 共享前缀 × 8/16/32 req/s（9 次）
+- `matrix_summary.md`：主矩阵与 dup 负载的汇总（脚本生成）
+- `las_quality.md`：LAS 关闭 / 旧语义 / 新语义的 50 题配对
+- `figs/`：报告新增图（fig5 前缀共享 p90、fig6 调用数对比）
+
+## 复现
+
+```bash
+bash tests/cpu/run_all.sh                       # CPU 回归（全部通过）
+bash tests/gpu/run_matrix.sh                    # 主矩阵
+bash tests/gpu/run_dup_matrix.sh                # 受控重复
+bash tests/gpu/run_prefix_matrix.sh             # 高前缀共享
+bash tests/gpu/run_las_quality.sh 50            # LAS 质量配对
+python tests/gpu/summarize_matrix.py <csv...>   # 汇总
+```
+
+原始逐轮日志与 wf.json 保留在实验机（`e2e/`、`e2e_matrix/`、`e2e_lasq/`），未入库。
