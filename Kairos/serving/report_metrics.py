@@ -20,10 +20,10 @@ LINE = re.compile(r'^([A-Za-z_:][A-Za-z0-9_:]*)(?:\{(.*)\})?\s+([0-9.eE+-]+)\s*$
 
 
 def parse(path):
-    """返回 (直方图 {metric: {le: count}}, 计数器 {metric: value})。"""
+    """返回 (直方图, 计数器, 文件是否存在)。多标签计数器按标签累加。"""
     hist, ctr = {}, {}
     if not os.path.isfile(path):
-        return hist, ctr
+        return hist, ctr, False
     for ln in open(path, encoding="utf-8", errors="replace"):
         if ln.startswith("#"):
             continue
@@ -41,14 +41,17 @@ def parse(path):
                 continue
             hist.setdefault(name[:-7], {})[lef] = val
         else:
-            ctr[name] = val
-    return hist, ctr
+            # 多标签序列：同名 metric 的各 label 求和（原来会互相覆盖）
+            ctr[name] = ctr.get(name, 0.0) + val
+    return hist, ctr, True
 
 
 def merge_hist(pairs, metric):
-    """把所有引擎 before/after 的差，按 le 累加成一个直方图。"""
+    """把所有引擎 before/after 的差按 le 累加；缺快照的引擎跳过（在 main 里单独报缺测）。"""
     out = {}
     for before, after in pairs:
+        if not (before[2] and after[2]):
+            continue
         hb = before[0].get(metric, {})
         ha = after[0].get(metric, {})
         for le, v in ha.items():
@@ -84,6 +87,11 @@ def main():
 
     print("\n== TTFT / TPOT / 前缀命中（vLLM Prometheus 直方图，按引擎增量合并）==")
     print("  引擎数: %d" % len(pairs))
+    _missing = [p for p in ports
+                if not (os.path.isfile(os.path.join(outdir, "metrics_before_%s.txt" % p))
+                        and os.path.isfile(os.path.join(outdir, "metrics_after_%s.txt" % p)))]
+    if _missing:
+        print("  [缺测] 端口 %s 缺少 before/after 快照，已排除" % ",".join(_missing))
 
     ttft = merge_hist(pairs, "vllm:time_to_first_token_seconds")
     tpot = merge_hist(pairs, "vllm:request_time_per_output_token_seconds")
@@ -102,10 +110,27 @@ def main():
     fmt(tpot, "TPOT", n_tpot)
 
     # 前缀缓存命中率（token 级：命中 token / 查询 token）
-    hits = sum(a[1].get("vllm:prefix_cache_hits_total", 0) - b[1].get("vllm:prefix_cache_hits_total", 0)
-               for b, a in pairs)
-    qrys = sum(a[1].get("vllm:prefix_cache_queries_total", 0) - b[1].get("vllm:prefix_cache_queries_total", 0)
-               for b, a in pairs)
+    _reset = []
+    hits = 0.0
+    qrys = 0.0
+    for b, a in pairs:
+        if not (b[2] and a[2]):
+            continue
+        for _m in ("vllm:prefix_cache_hits_total", "vllm:prefix_cache_queries_total"):
+            _vb = b[1].get(_m, 0.0)
+            _va = a[1].get(_m, 0.0)
+            if _va < _vb:
+                _reset.append(_m)
+                _va = _va            # 计数器被重置：delta 不可用，按 after 计并要求人工核对
+        _h = a[1].get("vllm:prefix_cache_hits_total", 0.0) - b[1].get("vllm:prefix_cache_hits_total", 0.0)
+        _q = a[1].get("vllm:prefix_cache_queries_total", 0.0) - b[1].get("vllm:prefix_cache_queries_total", 0.0)
+        if _h >= 0:
+            hits += _h
+        if _q >= 0:
+            qrys += _q
+    if _reset:
+        print("  [重置] 计数器出现回绕/重置: %s（delta 已按非负值处理，需核对采集时刻）"
+              % ",".join(sorted(set(_reset))))
     if qrys > 0:
         print("  前缀缓存命中率 = %.1f%%   (命中 %.0f / 查询 %.0f tokens)" % (100.0 * hits / qrys, hits, qrys))
     else:
