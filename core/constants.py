@@ -55,11 +55,11 @@ _LLM_STAT = {"calls": 0, "ctok": 0, "ptok": 0, "hit": 0}
 
 _LTS_SEEN = {}
 
-_LAS_STAT = {"n": 0, "exit": 0, "skip": 0}
+_EARLY_EXIT_STATS = {"n": 0, "exit": 0, "skip": 0}
 
-_LAS_LAT = []
+_EARLY_EXIT_LATENCIES = []
 
-_LAS_PFX = {"ema": 0.0, "n": 0}
+_EARLY_EXIT_PREFIX = {"ema": 0.0, "n": 0}
 
 SIG_TABLE = {    # (剩余步数 s, 分支数 b)
     "gsm8k": (2, 1),
@@ -103,4 +103,10 @@ _STOP = None
 
 _MSG_SEQ = [0]
 
-__all__ = ['SIG_TABLE', 'TASK_TYPE_ALIAS', '_ANSWER_RE', '_BOXED_RE', '_KAFKA', '_KAFKA_LOCK', '_L2', '_L2_ENABLED', '_L2_LOCK', '_L2_STATS', '_LAS_LAT', '_LAS_PFX', '_LAS_STAT', '_LEVEL_CAP', '_LLM_STAT', '_LTS_SEEN', '_LTS_SVC', '_MSG_SEQ', '_NUM_RE', '_PLAN_CACHE', '_PLAN_SUFFIX', '_PLAN_TRY', '_PLAN_USE', '_PREFIX_PAD', '_SIG_MEASURED', '_STOP', '_TIMEOUTS', '_WF_CACHE', '_plan_stats']
+__all__ = ['SIG_TABLE', 'TASK_TYPE_ALIAS', '_ANSWER_RE', '_BOXED_RE', '_KAFKA', '_KAFKA_LOCK', '_L2', '_L2_ENABLED', '_L2_LOCK', '_L2_STATS', '_EARLY_EXIT_LATENCIES', '_EARLY_EXIT_PREFIX', '_EARLY_EXIT_STATS', '_LEVEL_CAP', '_LLM_STAT', '_LTS_SEEN', '_LTS_SVC', '_MSG_SEQ', '_NUM_RE', '_PLAN_CACHE', '_PLAN_SUFFIX', '_PLAN_TRY', '_PLAN_USE', '_PREFIX_PAD', '_SIG_MEASURED', '_STOP', '_TIMEOUTS', '_WF_CACHE', '_plan_stats', '_LAS_STAT', '_LAS_LAT', '_LAS_PFX']
+
+# ---- 兼容别名：旧接口与新接口共享同一对象 ----
+_LAS_STAT = _EARLY_EXIT_STATS
+_LAS_LAT = _EARLY_EXIT_LATENCIES
+_LAS_PFX = _EARLY_EXIT_PREFIX
+

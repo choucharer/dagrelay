@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""编排服务：一次请求 = 一段 DyFlow 动态工作流，每次算子调用都走 balancer。
+"""编排服务：一次请求 = 一段动态工作流，每次算子调用都走 balancer。
 
 调用链：
 
     frontend → orchestrator /solve
-                 │  Runtime.handle（DyFlow 主循环 + LAS 动作）
+                 │  Runtime.handle（工作流执行器主循环 + 阶段动作）
                  │  每个算子 → BalancerGateway.call
                  ▼
               balancer /generate（调度：结构优先级+老化；派发：DualMap）
@@ -12,9 +12,9 @@
               引擎 /generate
 
 这样五个模块全部在同一条链路上：
-- 编排（DyFlow）：本文件；
+- 编排（动态工作流）：本文件；
 - 记忆（LTS）：进程内 SharedMemory，跨请求复用 + 延迟验证；
-- 门控（LAS）：每阶段 gate + 四动作；
+- 提前退出控制器：每阶段门控 + 四动作；
 - 调度/派发（Kairos + DualMap）：balancer。
 """
 from __future__ import annotations

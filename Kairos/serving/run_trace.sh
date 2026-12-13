@@ -84,7 +84,7 @@ if [ "${CERES_FULL_STACK:-0}" = "1" ]; then
   export CERES_DM_TAIL_RATIO="${CERES_DM_TAIL_RATIO:-3.0}"
   export CERES_DM_CHEAP_Q="${CERES_DM_CHEAP_Q:-0.5}"
   export CERES_DM_CHEAP_TOK="${CERES_DM_CHEAP_TOK:-96}"
-  # 2026-11-28 新增（§169）：LAS 引入"工作量"维度。
+  # 2026-11-28 新增（§169）：结构感知提前退出引入"工作量"维度。
   # 现有 s=（剩余步数）只有 1/2/4/7 几档，在异构多应用负载里
   # 同步数但 token 差 10 倍的请求拿到相同优先级，排序退化为 FCFS。
   # 仿真（7 应用，token 16~384）：
@@ -92,7 +92,7 @@ if [ "${CERES_FULL_STACK:-0}" = "1" ]; then
   #   利用率 160%: 均值 -16.5%，p90 -40.0%
   # 且与 oracle（按真实服务时间排序）结果完全一致。
   export CERES_PRIO_WORKLOAD="${CERES_PRIO_WORKLOAD:-0}"
-  # 2026-11-29 新增（§184）：LAS 多维度加权优先级。
+  # 2026-11-29 新增（§184）：结构感知提前退出多维度加权优先级。
   # score = a*norm(w) + b*norm(s) + c*norm(b) - d*norm(waited)
   # 权重随负载自适应（balancer 每次派发前 set_load）：
   #   低负载 util<0.3 : 区分度 0 档 -> 近似 FCFS，避免抖动
@@ -105,7 +105,7 @@ if [ "${CERES_FULL_STACK:-0}" = "1" ]; then
   # plan 必须保留且真正生效（见 CERES_WF_PLAN_MODE=dynamic）。
   # SKIP_PLAN 降级为消融项，默认关闭；仅在显式研究"plan 是否该存在"时才开。
   export CERES_WF_SKIP_PLAN="${CERES_WF_SKIP_PLAN:-0}"
-  # DyFlow 的规划模式：basic(原始) / rich(带数字) / dynamic(决定结构)
+  # 工作流执行器的规划模式：basic(原始) / rich(带数字) / dynamic(决定结构)
   # FULL_STACK 默认用 dynamic —— 让 plan 输出真正驱动图结构
   export CERES_WF_PLAN_MODE="${CERES_WF_PLAN_MODE:-dynamic}"
   # plan 的输出必须注入下游（否则它白跑）

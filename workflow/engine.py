@@ -36,8 +36,8 @@ def _model_fp():
 
 _MODEL_FP = _model_fp()
 
-# LAS_TRIG：触发条件埋点（只读计数，用于定位"为什么 LAS 不退出"）
-_LAS_TRIG = {"see2": 0, "all_solve": 0, "same_dep": 0, "dup_ev": 0,
+# 提前退出触发条件埋点（只读计数，用于定位"为什么没有触发提前退出"）
+_EARLY_EXIT_TRIGGERS = {"see2": 0, "all_solve": 0, "same_dep": 0, "dup_ev": 0,
              "branch": 0, "gate_pass": 0}
 
 # ---- P0-4：开销计时（毫秒）----
@@ -74,7 +74,7 @@ from transport.client import *
 
 from dispatch.signature import *
 
-def las_equivalent(steps, a, b):
+def are_steps_equivalent(steps, a, b):
     """两个步骤是否是"同一子问题的重复"：kind 相同，且 reuse_key 相同或 suffix 相同。"""
     A, B = steps.get(a) or {}, steps.get(b) or {}
     if (A.get("kind") or "") != (B.get("kind") or ""):
@@ -86,12 +86,12 @@ def las_equivalent(steps, a, b):
     return bool(sa) and sa == sb
 
 
-def las_skip_siblings(steps, ready, sid0):
+def find_redundant_siblings(steps, ready, sid0):
     """并行分支：只返回与 sid0 等价的兄弟（这些才可以跳过）。"""
-    return [x for x in ready if x != sid0 and las_equivalent(steps, x, sid0)]
+    return [x for x in ready if x != sid0 and are_steps_equivalent(steps, x, sid0)]
 
 
-def las_can_exit_graph(steps, sid0, done):
+def can_exit_workflow(steps, sid0, done):
     """单步分支：仅当剩余步全部是"等价兄弟"（且不引入新依赖）时才允许整图提前交付。"""
     rem = [s for s in steps if s not in done and s != sid0]
     if not rem:
@@ -100,7 +100,7 @@ def las_can_exit_graph(steps, sid0, done):
     for s in rem:
         if not set(steps[s].get("deps") or []) <= done2:
             return False
-        if not las_equivalent(steps, s, sid0):
+        if not are_steps_equivalent(steps, s, sid0):
             return False
     return True
 
@@ -197,7 +197,7 @@ def main():
     def run_workflow(r, warm=False):
         """按 DAG 执行一个工作流任务；每一步的签名带上剩余步数 r、并行分支数 b、复用标记 u。
 
-        结构由调用方（数据集里的 DAG）直接给出，DyFlow 只做"翻译"，不额外调用模型。
+        结构由调用方（数据集里的 DAG）直接给出，工作流执行器只做"翻译"，不额外调用模型。
         """
         _verr = validate_workflow(r)
         if _verr:
@@ -370,7 +370,7 @@ def main():
                 else:
                     print(f"[dynamic-plan] parse failed, fallback to static DAG "
                           f"(got {str(_ptxt)[:60]!r})", flush=True)
-        _las_final = None
+        _early_exit_result = None
         while len(done) < len(steps):
             ready = [sid for sid in order_sids
                      if sid not in done and all(d in done for d in steps[sid]["deps"])]
@@ -380,7 +380,7 @@ def main():
             # P4 遗留修正：b 用**层宽**（结构属性）而不是 len(ready)
             # （后者随执行进度跳变，不是稳定的并行度信号）
             nbranch = _max_width_remaining(steps, done)
-            _las_mode = _las_enabled()
+            _early_exit_mode = _get_early_exit_mode()
 
             def do(sid):
                 sp = steps[sid]
@@ -390,7 +390,7 @@ def main():
                     except Exception:
                         pass
                 # 聚合步骤：用确定性投票代替一次 LLM 调用（可复现、无损）
-                # 记录子答案一致性（供分析 DyFlow 是否需要"裁决"步骤）
+                # 记录子答案一致性（供分析是否需要冗余分支检测/裁决）
                 if sp.get("kind") in ("vote", "combine") and len(sp["deps"]) >= 2:
                     _ans_probe = [extract_answer(outs.get(d, "")) for d in sp["deps"]]
                     _ans_probe = [a for a in _ans_probe if a]
@@ -686,13 +686,13 @@ def main():
                         _lts_enforce_capacity()      # P6：超限按净收益淘汰
                 return sid, txt
 
-            # LAS_EXIT_PAIR：真正的冗余是**并行兄弟**，不是串行的多余一步。
+            # 冗余分支检测：真正的冗余是**并行兄弟**，不是串行的多余一步。
             # wf200 的 4 步题中 s2a/s2b 都只依赖 s1 => 同时 ready => 并行派发。
             # 所以必须在这里拦：只跑第一个，gate 通过就退出（跳过 s2b 与 combine）。
-            if _las_mode and _las_final is None and len(ready) >= 2:
+            if _early_exit_mode and _early_exit_result is None and len(ready) >= 2:
                 _all_solve = all(steps[_x].get("kind") in ("solve", "vote") for _x in ready)
                 _same_dep = len({tuple(sorted(steps[_x].get("deps") or [])) for _x in ready}) == 1
-                # LAS_DUP_EVIDENCE (P3)：光"同 deps + 都是 solve"**不足以**判定它们是重复任务。
+                # 重复证据：光"同 deps + 都是 solve"**不足以**判定它们是重复任务。
                 # 反例（E8 实测）：knob 数据集里 s1/s2 的 deps 都是 []，但它们是**两个不同的
                 # 子问题**；按旧判据会被当成重复对、跳掉第二个 => acc 从 58.3% 掉到 44.2%。
                 # 现在要求**有「确实是同一件事」的证据**，两种任一成立：
@@ -706,15 +706,15 @@ def main():
                     _dup_ev = len(set(_rks)) == 1
                 elif not any(_rks):
                     _dup_ev = any("again" in _t for _t in _sufs[1:])
-                _LAS_TRIG["see2"] += 1
+                _EARLY_EXIT_TRIGGERS["see2"] += 1
                 if _all_solve:
-                    _LAS_TRIG["all_solve"] += 1
+                    _EARLY_EXIT_TRIGGERS["all_solve"] += 1
                 if _same_dep:
-                    _LAS_TRIG["same_dep"] += 1
+                    _EARLY_EXIT_TRIGGERS["same_dep"] += 1
                 if _dup_ev:
-                    _LAS_TRIG["dup_ev"] += 1
+                    _EARLY_EXIT_TRIGGERS["dup_ev"] += 1
                 if _all_solve and _same_dep and _dup_ev:
-                    _LAS_TRIG["branch"] += 1
+                    _EARLY_EXIT_TRIGGERS["branch"] += 1
                     _pt0 = time.time()
                     _sid0 = ready[0]
                     _, _txt0 = do(_sid0)
@@ -722,10 +722,10 @@ def main():
                     done.add(_sid0)
                     calls += 1
                     with lock:
-                        _LAS_LAT.append(max(1e-3, time.time() - _pt0))
-                        _LAS_STAT["n"] += 1
+                        _EARLY_EXIT_LATENCIES.append(max(1e-3, time.time() - _pt0))
+                        _EARLY_EXIT_STATS["n"] += 1
                     _rem_pair = len(steps) - len(done)
-                    _dec_pair = bool(_rem_pair > 0 and _las_gate(
+                    _dec_pair = bool(_rem_pair > 0 and _passes_early_exit_gate(
                         _txt0, steps[_sid0].get("kind"), base_q, a.balancer))
                     if _viz is not None and _viz.enabled():
                         try:
@@ -733,14 +733,14 @@ def main():
                         except Exception:
                             pass
                     if _dec_pair:
-                        _LAS_TRIG["gate_pass"] += 1
+                        _EARLY_EXIT_TRIGGERS["gate_pass"] += 1
                         _legacy = os.environ.get("CERES_LAS_MODE", "siblings") == "legacy"
                         _skip_now = ([x for x in order_sids if x not in done and x != _sid0]
-                                     if _legacy else las_skip_siblings(steps, ready, _sid0))
+                                     if _legacy else find_redundant_siblings(steps, ready, _sid0))
                         with lock:
-                            _LAS_STAT["exit"] += 1
-                            _LAS_STAT["skip"] += len(_skip_now)
-                            _LAS_STAT["skip_sib"] = _LAS_STAT.get("skip_sib", 0) + len(_skip_now)
+                            _EARLY_EXIT_STATS["exit"] += 1
+                            _EARLY_EXIT_STATS["skip"] += len(_skip_now)
+                            _EARLY_EXIT_STATS["skip_sib"] = _EARLY_EXIT_STATS.get("skip_sib", 0) + len(_skip_now)
                         for _x in _skip_now:
                             done.add(_x)
                             outs[_x] = _txt0   # 等价兄弟复用同一输出，避免后继取 outs 时 KeyError
@@ -750,7 +750,7 @@ def main():
                             except Exception:
                                 pass
                         if _legacy:
-                            _las_final = _txt0
+                            _early_exit_result = _txt0
                             break
                         # siblings 模式：只跳过等价兄弟，其余步继续执行
                         if len(done) < len(steps):
@@ -763,7 +763,7 @@ def main():
                         calls += 1
                     continue
 
-            _las_t0 = time.time()
+            _early_exit_start = time.time()
             if len(ready) == 1:
                 sid, txt = do(ready[0])
                 outs[sid] = txt
@@ -776,16 +776,16 @@ def main():
                         done.add(sid)
                         calls += 1
 
-            # LAS_EXIT：每步后判断是否提前退出（仅单步派发，避免与并行冲突）
-            _las_mode = _las_enabled()
-            if _las_mode and len(ready) == 1 and _las_final is None:
+            # 提前退出控制器：每步后判断是否提前退出（仅单步派发，避免与并行冲突）
+            _early_exit_mode = _get_early_exit_mode()
+            if _early_exit_mode and len(ready) == 1 and _early_exit_result is None:
                 with lock:
-                    _LAS_LAT.append(max(1e-3, time.time() - _las_t0))
-                    _LAS_STAT["n"] += 1
+                    _EARLY_EXIT_LATENCIES.append(max(1e-3, time.time() - _early_exit_start))
+                    _EARLY_EXIT_STATS["n"] += 1
                 _rem_now = len(steps) - len(done)
                 _kind_now = steps[ready[0]].get("kind")
                 if _kind_now in ("solve", "vote") and _rem_now > 0:
-                    _dec_one = bool(_las_gate(outs.get(ready[0], ""), _kind_now, base_q, a.balancer))
+                    _dec_one = bool(_passes_early_exit_gate(outs.get(ready[0], ""), _kind_now, base_q, a.balancer))
                     if _viz is not None and _viz.enabled():
                         try:
                             _viz.las_judge(str(r.get("tid") or r.get("qid")), ready[0], _dec_one)
@@ -793,26 +793,26 @@ def main():
                             pass
                     if _dec_one:
                         _legacy = os.environ.get("CERES_LAS_MODE", "siblings") == "legacy"
-                        _can_exit = _legacy or las_can_exit_graph(steps, ready[0], done)
+                        _can_exit = _legacy or can_exit_workflow(steps, ready[0], done)
                         if _can_exit:
-                            _las_final = outs.get(ready[0], "")
+                            _early_exit_result = outs.get(ready[0], "")
                             _skip_now = [x for x in order_sids if x not in done and x != ready[0]]
                             with lock:
-                                _LAS_STAT["exit"] += 1
-                                _LAS_STAT["skip"] += len(_skip_now)
-                                _LAS_STAT["exit_graph"] = _LAS_STAT.get("exit_graph", 0) + 1
+                                _EARLY_EXIT_STATS["exit"] += 1
+                                _EARLY_EXIT_STATS["skip"] += len(_skip_now)
+                                _EARLY_EXIT_STATS["exit_graph"] = _EARLY_EXIT_STATS.get("exit_graph", 0) + 1
                             if _viz is not None and _viz.enabled():
                                 try:
                                     _viz.las_exit(str(r.get("tid") or r.get("qid")), ready[0], _skip_now)
                                 except Exception:
                                     pass
                             break
-                        # 不能整图交付：继续执行剩余步骤（不设 _las_final）
+                        # 不能整图交付：继续执行剩余步骤（不设 _early_exit_result）
 
         dt = time.time() - t_start
         final = outs.get(order_sids[-1], "") or ""
-        if _las_final is not None:
-            final = _las_final
+        if _early_exit_result is not None:
+            final = _early_exit_result
         pred = extract_answer(final) if task_type_or(r) == "gsm8k" else final
         if not warm:
             if _viz is not None and _viz.enabled():
@@ -1193,15 +1193,22 @@ def main():
     print(f"[cost] key_p50={_kp:.3f}ms key_p99={_kq:.3f}ms "
           f"lts_p50={_gp:.3f}ms lts_p99={_gq:.3f}ms "
           f"samples={len(_COST['key'])}", flush=True)
-    print(f"[las_pfx] ema={_LAS_PFX['ema']:.3f} n={_LAS_PFX['n']} w={_las_pfx_w()}", flush=True)
-    print(f"[las_exit] mode={_las_enabled() or 'off'} exit={_LAS_STAT['exit']}/"
-          f"{_LAS_STAT['n']} skip_steps={_LAS_STAT['skip']} "
-          f"skip_sib={_LAS_STAT.get('skip_sib', 0)} exit_graph={_LAS_STAT.get('exit_graph', 0)} "
+    print(f"[las_pfx] ema={_EARLY_EXIT_PREFIX['ema']:.3f} n={_EARLY_EXIT_PREFIX['n']} w={_get_prefix_weight()}", flush=True)
+    print(f"[las_exit] mode={_get_early_exit_mode() or 'off'} exit={_EARLY_EXIT_STATS['exit']}/"
+          f"{_EARLY_EXIT_STATS['n']} skip_steps={_EARLY_EXIT_STATS['skip']} "
+          f"skip_sib={_EARLY_EXIT_STATS.get('skip_sib', 0)} exit_graph={_EARLY_EXIT_STATS.get('exit_graph', 0)} "
           f"theta={os.environ.get('CERES_LAS_THETA', '0.0')}", flush=True)
-    print("[las_trig] " + " ".join("%s=%d" % (k, v) for k, v in _LAS_TRIG.items()),
+    print("[las_trig] " + " ".join("%s=%d" % (k, v) for k, v in _EARLY_EXIT_TRIGGERS.items()),
           flush=True)
     print(json.dumps({"mode": a.mode, "n": n, "acc": round(acc, 1),
                       "mean": round(sum(durs) / max(1, n), 2),
                       "p90": round(durs[int(0.9 * (n - 1))], 2) if durs else 0,
                       "calls_per_req": round(calls, 2), "out": a.out},
                      ensure_ascii=False))
+
+# ---- 兼容别名：旧接口与新接口共享同一对象 ----
+las_equivalent = are_steps_equivalent
+las_skip_siblings = find_redundant_siblings
+las_can_exit_graph = can_exit_workflow
+_LAS_TRIG = _EARLY_EXIT_TRIGGERS
+

@@ -7,7 +7,7 @@
         │
         ├── 调度层：Scheduler 按结构优先级 + 老化排序（我们的方案）
         │
-        └── 编排层：WorkflowExecutor（DyFlow）
+        └── 编排层：WorkflowExecutor（工作流执行器）
                 │  每个算子的 LLM 调用
                 ▼
             派发层：Dispatcher（DualMap 双哈希两候选）
@@ -17,7 +17,7 @@
 
 横切：
 - LTS：算子输出经准入写入 SharedMemory，L2 采用"验证后提升"；
-- LAS：每阶段结束用 gate + 规则调度器决定 early_exit / verification / test / refinement。
+- 结构感知提前退出：每阶段结束用门控 + 规则调度器决定阶段动作（early_exit / verification / test / refinement）。
 """
 from __future__ import annotations
 
@@ -136,7 +136,7 @@ class Runtime:
                 actions.append("early_exit")
                 break
 
-            # LAS：每阶段后用 gate + 规则调度器决定下一步
+            # 结构感知提前退出：每阶段后用门控 + 规则调度器决定下一步
             route_state = RouteState(
                 has_answer=bool(state.final_answer),
                 test_passed=None,
