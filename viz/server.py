@@ -391,7 +391,7 @@ main{display:grid;grid-template-columns:1fr 380px;height:calc(100vh - 52px)}
   <div class="stat">请求 <b id="s-req">0</b></div>
   <div class="stat">L1 命中 <b id="s-hit">0</b></div>
   <div class="stat">命中率 <b id="s-rate">-</b></div>
-  <div class="stat">LAS 提前退出 <b id="s-cut">0</b></div>
+  <div class="stat">跳步事件 <b id="s-cut">0</b></div>
   <div class="stat">派发次数 <b id="s-disp">0</b></div>
   <div class="stat" id="s-status">连接中…</div>
 </header>
@@ -469,7 +469,7 @@ function drawCard(key){
   });
   svg += "</svg>";
   const badges = [];
-  if (st.cut) badges.push(`<span class="badge b-cut">LAS 提前退出（跳过 ${st.cut} 步）</span>`);
+  if (st.cut) badges.push(`<span class="badge b-cut">已跳过 ${st.cut} 步</span>`);
   if (st.hit) badges.push(`<span class="badge b-hit">L1 命中 ${st.hit}</span>`);
   if (!st.done && !st.cut) badges.push(`<span class="badge b-run">执行中</span>`);
   const meta = st.done

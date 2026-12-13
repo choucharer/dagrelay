@@ -9,7 +9,7 @@
 #   混合负载（一次跑完，不切换任何模块开关）：
 #     · 普通 topic（单步、唯一）        → 无命中、无提前退出，完整走引擎
 #     · 重复 topic（同题出现两次）      → 第二次命中 L1 答案缓存
-#     · 并行重复步 topic（wf4par）      → LAS 提前退出
+#     · 并行重复步 topic（wf4par）      → 结构感知提前退出
 #   数据集与 trace 在运行时生成到 /tmp，事件写 /tmp/ceres_viz.ndjson。
 #   模型目录：CERES_MODEL，或 ~/.ceres_model / $ROOT/.ceres_model
 # ============================================================================
@@ -266,7 +266,7 @@ PY
 
 REQS=$("$CERES_PY" -c "print(sum(1 for _ in open('/tmp/viz_mixed.jsonl')))")
 rm -f "$VIZ_FILE"
-echo "[viz] 跑混合负载: $REQS 条（缓存/LAS 均按默认开启）"
+echo "[viz] 跑混合负载: $REQS 条（缓存/提前退出均按默认开启）"
 CERES_VIZ=1 CERES_VIZ_FILE="$VIZ_FILE" \
 CERES_PLAN_CACHE=0 CERES_WF_CACHE=1 CERES_STEP_KEY=1 CERES_WF_SKEY=1 \
 CERES_WF_PLAN_MODE=static CERES_LAS_EXIT=1 \

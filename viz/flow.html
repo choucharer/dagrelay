@@ -64,7 +64,7 @@ header button:disabled{opacity:.45;cursor:default}
   <span class="k">步骤<b id="n-step">0</b></span>
   <span class="k" style="color:#ec4899">L1 命中<b id="n-hit">0</b></span>
   <span class="k">派发<b id="n-disp">0</b></span>
-  <span class="k">LAS 退出<b id="n-cut">0</b></span>
+  <span class="k">跳步事件<b id="n-cut">0</b></span>
   <span class="k">完成<b id="n-end">0</b></span>
   <span class="k" style="margin-left:auto">事件<b id="n-ev">0</b></span>
   <span class="k">引擎<b id="n-eng">0/4</b></span>
@@ -97,12 +97,12 @@ const $ = id => document.getElementById(id);
 const FW = 1360, FH = 600;
 const FNODES = {
   arr:  {x: 20,  y: 250, w: 130, h: 70, t: "请求到达", s: "trace 按时间戳", k: "arr"},
-  dag:  {x: 180, y: 250, w: 160, h: 70, t: "DyFlow 执行", s: "DAG 按依赖调度", k: "step"},
-  l1:   {x: 370, y: 250, w: 156, h: 70, t: "L1 答案缓存", s: "命中则不请求", k: "hit"},
-  l2:   {x: 560, y: 250, w: 164, h: 70, t: "L2 前缀派发", s: "前缀亲和 + 兜底", k: "disp"},
+  dag:  {x: 180, y: 250, w: 160, h: 70, t: "工作流执行器", s: "DAG 按依赖调度", k: "step"},
+  l1:   {x: 362, y: 250, w: 182, h: 70, t: "L1 步骤级答案缓存", s: "命中则不请求", k: "hit"},
+  l2:   {x: 552, y: 250, w: 186, h: 70, t: "L2 前缀感知派发器", s: "前缀匹配 + 改派", k: "disp"},
   done: {x: 1180, y: 250, w: 150, h: 70, t: "交付", s: "返回答案", k: "end"},
-  las:  {x: 820, y: 470, w: 156, h: 70, t: "LAS 判定", s: "并行重复步", k: "cut"},
-  cut:  {x: 1010, y: 470, w: 150, h: 70, t: "提前退出", s: "跳过剩余步", k: "cut"},
+  las:  {x: 812, y: 470, w: 182, h: 70, t: "提前退出控制器", s: "检查步骤输出", k: "cut"},
+  cut:  {x: 1006, y: 470, w: 168, h: 70, t: "跳过步骤", s: "按依赖继续或交付", k: "cut"},
 };
 ["8210", "8211", "8212", "8213"].forEach((e, i) => {
   FNODES["eng" + e] = {x: 820, y: 36 + i * 112, w: 168, h: 74,
@@ -134,7 +134,7 @@ const PATHS = {
              [FNODES.done.x, FNODES.done.y + FNODES.done.h - 12]],
   l2_eng: [], eng_done: [], eng_las: [],
 };
-// 共用主干：竖干底部 → 左行 → 向下单箭头进入 LAS 判定顶部
+// 共用主干：竖干底部 → 左行 → 向下单箭头进入提前退出控制器顶部
 const LAS_TRUNK = [
   [1012, 458],
   [FNODES.las.x + 74, 458],
@@ -146,7 +146,7 @@ const LAS_TRUNK = [
                      [E.x, E.y + E.h / 2]]);
   PATHS.eng_done.push([[E.x + E.w, E.y + E.h / 2],
                        [FNODES.done.x, FNODES.done.y + FNODES.done.h / 2]]);
-  // 引擎处理完 → LAS 判定：四台先汇入一条共用竖干，再由单箭头向下进入 LAS 顶部
+  // 引擎处理完 → 提前退出控制器：四台先汇入一条共用竖干，再由单箭头向下进入控制器顶部
   const _sx = E.x + E.w;
   const _sy = E.y + E.h - 18;
   const TRUNK_X = 1012;
@@ -368,7 +368,7 @@ function renderCards() {
   $("cards").innerHTML = keys.map(k => {
     const st = reqs.get(k);
     const badges = [];
-    if (st.cut) badges.push(`<span class="badge b-cut">LAS 提前退出（跳过 ${st.cut}）</span>`);
+    if (st.cut) badges.push(`<span class="badge b-cut">已跳过 ${st.cut} 步</span>`);
     if (st.hit) badges.push(`<span class="badge b-hit">L1 命中 ${st.hit}</span>`);
     if (!st.done) badges.push(`<span class="badge b-run">执行中</span>`);
     const meta = st.done ? `耗时 ${st.duration}s · 调用 ${st.calls}` : `已派发 ${st.dispatched}`;
@@ -421,7 +421,7 @@ function handle(ev) {
   } else if (ev.kind === "las_exit") {
     bump("exit"); const st = curOf(q);
     if (st) { st.cut = (ev.skipped || []).length; (ev.skipped || []).forEach(s => st.nodes[s] = {state: "skip"}); }
-    // 触发该步的引擎 → LAS 判定的动画
+    // 触发该步的引擎 → 提前退出控制器的动画
     const _judgeEng = st && st.nodes && st.nodes[ev.sid] ? portOf(st.nodes[ev.sid].engine) : "";
     const _idx = ["8210", "8211", "8212", "8213"].indexOf(_judgeEng);
     if (_idx >= 0 && PATHS.eng_las[_idx]) {

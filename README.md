@@ -1,7 +1,8 @@
 # DAGRelay
 
-面向智能体工作流的 LLM 服务系统。一次请求执行成一张 DAG，在两级上做复用：
-**L1 答案级**（子问题算过就直接返回，不发请求）与 **L2 前缀级**（把请求送到前缀 KV 更可能命中的引擎）。
+DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依赖关系选择就绪步骤，识别可暂缓的重复求解分支。L1 步骤级答案缓存命中时直接返回历史输出。其余调用进入 L2 前缀感知派发器。派发器根据各实例的历史输入估计可复用前缀，使用本地适配的 Preble 选择器进行初选，再根据在途请求数决定是否改派。取得步骤输出后，提前退出控制器结合工作流结构和输出判定结果，决定跳过哪些步骤以及能否直接交付。
+
+方法与机制对外使用全称：工作流执行器（Workflow Executor）、结构感知提前退出（Structure-Aware Early Exit）、冗余分支检测（Redundant Branch Detection）、提前退出控制器（Early Exit Controller）、L1 步骤级答案缓存（L1 Step-level Answer Cache）、L2 前缀感知派发器（L2 Prefix-aware Dispatcher）、前缀匹配（Prefix Matching）、基于 Preble 的实例选择（Preble-based Selector）、负载感知改派（Load-aware Rerouting）。
 
 运行环境：单机多引擎（2×H100 / 4 个 vLLM 实例），Python 3.12。
 
@@ -16,18 +17,18 @@
 ├── preflight.py            开跑前预检
 │
 ├── workflow/               DAG 执行
-│   ├── engine.py           主循环：调度步骤、查 L1、调模型、写缓存
+│   ├── engine.py           工作流执行器：调度步骤、查 L1、调模型、写缓存
 │   ├── structure.py        依赖图与关键路径
 │   └── answers.py          答案解析与判分
 │
 ├── dispatch/               请求派发
-│   ├── preble_balancer.py  前缀感知派发器（HTTP 服务，默认 :8280）
+│   ├── preble_balancer.py  L2 前缀感知派发器（HTTP 服务，默认 :8280）
 │   ├── balancer.py         另一套派发器（双哈希候选 + 优先级）
 │   ├── orchestrator.py     另一条执行路径（/solve 编排服务）
 │   ├── signature.py        结构签名 s/b/m
 │   └── preble_boot.py      导入 Preble 前替换 tokenizer
 │
-├── decide/gate.py          提前退出判定（LAS）
+├── decide/gate.py          提前退出控制器（输出判定）
 ├── transport/client.py     到派发器的 HTTP 客户端（唯一出口）
 ├── memory/store.py         语义缓存（容量与淘汰）
 ├── core/constants.py       进程内全局状态
@@ -54,12 +55,12 @@
 
 | 模块 | 职责 | 对外接口 |
 |---|---|---|
-| `workflow.engine` | 读 DAG、调度就绪步骤、查缓存、调模型、汇总结果 | `main()`（命令行入口）；`run_workflow()` |
+| `workflow.engine` | 工作流执行器：读 DAG、调度就绪步骤、查缓存、调模型、汇总结果 | `main()`（命令行入口）；`run_workflow()` |
 | `workflow.answers` | 从模型输出抽答案；GSM8K / MBPP 判分 | `extract_answer()`、`correct()` |
-| `dispatch.preble_balancer` | 维护每引擎前缀历史，按"前缀覆盖率 + 负载"选引擎，转发到 shim | `POST /generate`、`GET /stats`、`GET /ledger`、`GET /health` |
-| `decide.gate` | 判断当前步骤的结果是否可提前交付 | `_las_gate()` |
+| `dispatch.preble_balancer` | L2 前缀感知派发器：前缀匹配 → 基于 Preble 的实例选择 → 负载感知改派 | `POST /generate`、`GET /stats`、`GET /ledger`、`GET /health` |
+| `decide.gate` | 提前退出控制器：判断当前步骤输出是否可通过门控、是否可提前交付 | `_passes_early_exit_gate()` |
 | `transport.client` | 统一的模型调用出口，向上返回 `(text, dt, meta)` | `ask_direct()` |
-| `memory.store` | 语义答案缓存的容量控制与淘汰 | `_lts_enforce_capacity()` |
+| `memory.store` | L1 步骤级答案缓存的容量控制与淘汰 | `_lts_enforce_capacity()` |
 | `runtime.vllm_api_server` | 每个引擎一个 shim，负责转发与统计 | `POST /generate`、`GET /metrics`、`GET /stats` |
 | `Kairos/serving/run_trace` | 按时间戳发请求、采指标、写 `summary.txt` | `bash run_trace.sh` |
 
@@ -71,37 +72,37 @@
 trace 到达
    │
    ▼
-workflow.engine  ── 选出依赖已满足的步骤，拼 prompt
+工作流执行器  ── 选出依赖已满足的步骤，拼 prompt
    │
-   ├─ L1 答案复用（memory/store.py + workflow/engine.py）
-   │     命中 ──▶ 直接返回答案，请求根本不发给模型
+   ├─ 冗余分支检测 ──▶ L1 步骤级答案缓存
+   │     命中 ──▶ 直接返回步骤输出，请求根本不发给模型
    │
    └─ 未命中
          │
          ▼
    ┌───────────────────────────────────────────────────────────┐
-   │ L2 前缀感知派发（dispatch/preble_balancer.py）             │
+   │ L2 前缀感知派发器（dispatch/preble_balancer.py）           │
    │                                                           │
-   │   ① 前缀覆盖率：算新 prompt 在各引擎历史里的最长公共前缀    │
-   │   ② 序数判据：领先第二名 ≥32 token 才粘滞到该引擎           │
+   │   ① 前缀匹配：算新 prompt 在各引擎历史里的最长公共前缀      │
+   │   ② 基于 Preble 的实例选择：领先第二名 ≥32 token 才粘滞     │
    │      （绝对阈值在真实估计下几乎不触发，故只用相对比较）      │
-   │   ③ 排队兜底：目标引擎在飞 ≥8 时改投最闲引擎，并搬账        │
+   │   ③ 负载感知改派：目标引擎在飞 ≥8 时改投最闲引擎，并搬账    │
    │                                                           │
    │   目的：让请求落到已持有该前缀 KV 的引擎上，省掉重复 prefill │
    │   （输出仍逐 token 生成，所以 L2 省的是 prefill，不是整条请求）│
    └───────────────────────────┬───────────────────────────────┘
                                │
                                ▼
-              runtime.vllm_api_server（shim: 8210..8213）
+                    runtime.vllm_api_server（shim: 8210..8213）
                                │
                                ▼
-              vLLM（:9210..9213）→ 生成
+                    vLLM（:9210..9213）→ 生成
                                │
                                ▼
               回写 L1 与派发器的前缀历史
                                │
                                ▼
-              汇总步骤结果；满足条件时可提前交付
+              汇总步骤结果；提前退出控制器结合结构与输出决定跳过/交付
 ```
 
 ---
@@ -137,7 +138,7 @@ env BASE=8210 N=4 SKIP_ENGINE_START=1 BAL_EXTERNAL=1 BAL_PORT=8280 \
 ## 运行时可视化
 
 系统内置一个可选的运行时视图：执行过程中把每个请求的 DAG、每步的缓存命中、
-LAS 提前退出、以及实际派发到的引擎写成事件流（JSONL），浏览器端实时渲染。
+结构感知提前退出、以及实际派发到的引擎写成事件流（JSONL），浏览器端实时渲染。
 
 ```
 ┌ 服务端（实验机）                       ┌ 浏览器（本机）
@@ -161,7 +162,8 @@ LAS 提前退出、以及实际派发到的引擎写成事件流（JSONL），�
 `viz/watchdog.ps1`——每 4 秒检查一次，页面打不开就自动重启服务。
 页面右下角有**运行日志抽屉**：按钮动作、远端每一步、失败原因都会逐行显示。
 
-页面上半部分是**系统数据流**（到达 → DyFlow → L1 → L2 → 引擎 → 交付，旁路 LAS 判定），
+页面上半部分是**系统数据流**（到达 → 工作流执行器 → L1 步骤级答案缓存 →
+L2 前缀感知派发器 → 引擎 → 交付，旁路 提前退出控制器），
 下半部分是**逐请求 DAG**（命中/引擎/跳过逐节点着色）。
 
 手动方式：
@@ -178,7 +180,8 @@ python viz/server.py
 ```
 
 事件类型：`req_start`（DAG 结构）、`step_start`、`dispatch`（引擎 + 耗时）、
-`las_exit`（跳过哪些步骤）、`req_end`（总耗时 / 调用数 / 命中数）。
+`las_exit`（记录跳过的步骤）、`las_judge`（记录候选输出的门控结果）、
+`req_end`（总耗时 / 调用数 / 命中数）。
 
 ## 主要配置项
 
@@ -188,11 +191,26 @@ python viz/server.py
 | `PREBLE_POLICY` | `custom` | 派发策略：`custom`/`least`/`round_robin`/`fcfs`/`topo` |
 | `PREBLE_ROUTE` | `rank` | 选机判据：`rank`（序数）/ `abs`（绝对阈值） |
 | `PREBLE_RANK_MARGIN` | `32` | 序数判据的领先幅度（token） |
-| `PREBLE_GUARD_CAP` | `8` | 单引擎在飞上限，超过则改派 |
-| `CERES_WF_CACHE` | `1` | L1 答案缓存开关 |
-| `CERES_WF_PLAN_MODE` | `basic` | `basic` 用数据集 DAG；`dynamic` 允许模型重写 DAG |
-| `CERES_LAS_EXIT` | `1` | 提前退出开关；`0` 关闭 |
-| `CERES_LAS_THETA` | `0.0` | 退出阈值 |
+| `PREBLE_GUARD_CAP` | `8` | 单引擎在飞上限，超过则负载感知改派 |
+| `CERES_WF_CACHE` | `1` | L1 步骤级答案缓存开关 |
+| `CERES_WF_PLAN_MODE` | `basic` | 工作流规划模式：`basic` 用数据集 DAG；`dynamic` 允许模型重写 DAG |
+| `CERES_LAS_EXIT` | `1` | 结构感知提前退出开关；`0` 关闭 |
+| `CERES_LAS_MODE` | `siblings` | `siblings` 只跳过等价兄弟；`legacy` 复现旧行为 |
+| `CERES_LAS_THETA` | `0.0` | 提前退出阈值 |
 | `CERES_TRANSPORT` | `direct` | 到派发器的通路 |
 
 完整清单见 `env.sh` 与各模块源码。
+
+---
+
+## 实现来源
+
+- **Preble**：前缀匹配、实例选择与派发接口来自 [Preble 论文](https://arxiv.org/abs/2407.00023)
+  与[上游代码](https://github.com/WukLab/preble)。本仓库在 `dispatch/preble_balancer.py`
+  中做本地适配：历史前缀估计、基于 Preble 的实例选择、负载感知改派分列实现；
+  `vendor/preble_src/` 为冻结上游，未改动。
+- **DyFlow**：工作流执行器的设计参考 DyFlow 的工作流拆解与执行器结构；
+  本仓库的 `workflow/` 为本地实现，DyFlow 的原始模板、记号与算子出处保留原名。
+- **LAS**：结构感知提前退出参考 LAS 的阶段路由设计；本仓库的
+  `decide/gate.py` 与 `workflow/engine.py` 在此基础上实现冗余分支检测与提前退出控制器。
+  调度语境中出现的 `LAS_ATTAINED` 等是 Least Attained Service 术语，与此处的提前退出机制无关。

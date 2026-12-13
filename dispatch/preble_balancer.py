@@ -232,7 +232,7 @@ ROUTER, POLICY_NAME = build_router()
 app = FastAPI()
 
 
-# ---- GUARD：排队感知的均衡兜底（**默认开启，是系统设计的一部分**）----
+# ---- 负载感知改派：排队感知的均衡兜底（**默认开启，是系统设计的一部分**）----
 #
 # 为什么必须有它：
 #   Preble 的 handle_important_node_stealing 在 Σper_gpu_load < 50*num_gpus 时直接 return
@@ -263,6 +263,7 @@ def generate(req: dict):
     rid = str(uuid.uuid4())
     t_arrive = time.time()
 
+    # ---- 前缀匹配 ----
     input_ids = TOKENIZER.encode(prompt)
     _t_hr0 = time.perf_counter()
     # rank 模式必须有 token 级 LCP 才能算"领先差距"，因此强制走 token 路径
@@ -278,6 +279,7 @@ def generate(req: dict):
 
     try:
         _t_sel0 = time.perf_counter()
+        # ---- 基于 Preble 的实例选择（初选 sel_idx）----
         idx = ROUTER.select_runtime(
             text=prompt, experiment_id="ours", request_id=rid,
             input_ids=input_ids,
@@ -306,9 +308,10 @@ def generate(req: dict):
     # 旧引擎 +1 永不归还、新引擎 -1 变成负数——账本漂移。
     sel_idx = idx
 
-    # GUARD：排队感知 —— **只有选中的引擎真的在排队**（在飞数达到每引擎并发容量）才让路。
+    # 负载感知改派：**只有选中的引擎真的在排队**（在飞数达到每引擎并发容量）才让路。
     # 不用"比最闲的多 1 个"这种相对条件：单步负载并发低、没排队，
     # 相对条件会误触发并吃掉前缀亲和的收益（实测 preble_mt_t10：0.316s -> 0.466s）。
+    # ---- 负载感知改派（初选 -> 最终 idx，记账同步修正）----
     if PREBLE_GUARD and N > 1:
         if INFLIGHT[idx] >= GUARD_CAP:
             _alt = min(range(N), key=lambda i: INFLIGHT[i])
@@ -499,7 +502,7 @@ def generate(req: dict):
         "completion_tokens": out.get("completion_tokens"),
         "preble_runtime": idx, "preble_policy": POLICY_NAME,
         "preble_hit_rates": [round(v, 3) for v in hit_rates],
-        # LAS_QUEUE：本请求派发瞬间的最大在飞数（真实排队信号）
+        # 负载感知改派：本请求派发瞬间的最大在飞数（真实排队信号）
         "inflight_max": max(INFLIGHT) if INFLIGHT else 0,
         "preble_highest": highest,
     })

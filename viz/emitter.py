@@ -95,11 +95,12 @@ def dispatch(qid, sid, engine, dt, ctok):
 
 
 def las_judge(qid, sid, decided):
-    """记录一次 LAS 判定（decided=True 表示判定通过、随后会提前退出）。"""
+    """记录候选输出的门控结果（decided=True 表示门控通过）。"""
     _emit("las_judge", qid=qid, sid=sid, decided=bool(decided))
 
 
 def las_exit(qid, sid, skipped):
+    """记录跳过的节点。"""
     _emit("las_exit", qid=str(qid), sid=str(sid), skipped=[str(x) for x in skipped])
 
 

@@ -140,9 +140,9 @@ def ask_direct(balancer_url: str, prompt: str, max_tokens: int, sig: str,
     _CALL_STAT["ok"] += 1
     dt = time.time() - t0
     # C2：观测 L2 前缀命中率（只有 Preble 派发器的响应带这个字段）
-    from decide.gate import _las_pfx_observe, _las_note_queue
-    _las_pfx_observe(out)
-    _las_note_queue(out.get("inflight_max"))
+    from decide.gate import _observe_prefix_coverage, _observe_queue_pressure
+    _observe_prefix_coverage(out)
+    _observe_queue_pressure(out.get("inflight_max"))
     return (out.get("text") or [""])[0], dt, {
         "url": out.get("url", ""),
         # P1 可观测：派发三态与在途快照（非 Preble 后端时为空）
