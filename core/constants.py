@@ -11,7 +11,6 @@ from cache_key import make_key  # LTS 结构化缓存键
 import re
 import threading
 import time
-from sig import build as _sps_sig, uniform as _sps_sig_uniform
 from concurrent.futures import ThreadPoolExecutor
 import urllib.request
 import os as _os, sys as _sys
