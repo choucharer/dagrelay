@@ -176,15 +176,12 @@ TOPO_LOAD = [0.0] * N
 TOPO_LOCK = threading.Lock()
 
 
-def _parse_remaining(sig):
-    """从签名里取 s=<剩余步数>；取不到按 1 计。"""
+def _work_weight(maxtok):
+    """Topo 对照策略的剩余工作量估计：用请求 token 预算（64 token 为 1 单位）。"""
     try:
-        for part in str(sig or "").split("|"):
-            if part.startswith("s="):
-                return max(1.0, float(part[2:]))
-    except Exception:
-        pass
-    return 1.0
+        return max(1.0, float(maxtok or 128) / 64.0)
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def _topo_selector(text=None, request_id=None, input_ids=None,
@@ -353,7 +350,7 @@ def generate(req: dict):
     INFLIGHT[idx] += 1
     _infl_dispatch = list(INFLIGHT)
     if POLICY_NAME == "topo":
-        _rem = _parse_remaining(req.get("signature"))
+        _rem = _work_weight(maxtok)
         with TOPO_LOCK:
             TOPO_LOAD[idx] += _rem
 
@@ -393,7 +390,7 @@ def generate(req: dict):
         INFLIGHT[idx] -= 1
         _infl_done = list(INFLIGHT)
         if POLICY_NAME == "topo":
-            _rem = _parse_remaining(req.get("signature"))
+            _rem = _work_weight(maxtok)
             with TOPO_LOCK:
                 TOPO_LOAD[idx] = max(0.0, TOPO_LOAD[idx] - _rem)
     dt = time.time() - t0

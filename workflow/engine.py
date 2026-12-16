@@ -11,7 +11,6 @@ from cache_key import make_key  # LTS 结构化缓存键
 import re
 import threading
 import time
-from sig import build as _sps_sig, uniform as _sps_sig_uniform
 from concurrent.futures import ThreadPoolExecutor
 import urllib.request
 import os as _os, sys as _sys
@@ -72,7 +71,6 @@ from decide.gate import *
 
 from transport.client import *
 
-from dispatch.signature import *
 
 def are_steps_equivalent(steps, a, b):
     """两个步骤是否是"同一子问题的重复"：kind 相同，且 reuse_key 相同或 suffix 相同。"""
@@ -316,13 +314,11 @@ def main():
                 _plan_mt = int(os.environ.get("CERES_PLAN_MAX_TOKENS", "192"))
                 _plan_mt2 = int(os.environ.get("CERES_PLAN_MAX_TOKENS_RETRY", "512"))
                 _ptxt, _pdt, _pmeta = ask_direct(a.balancer, _pp,
-                                                 _plan_mt,
-                                                 "s=1|b=1|m=0")
+                                                 _plan_mt)
                 _spec = _extract_json_obj(_ptxt)
                 if _spec is None and _plan_mt2 > _plan_mt:
                     _ptxt2, _pdt2, _pmeta2 = ask_direct(a.balancer, _pp,
-                                                        _plan_mt2,
-                                                        "s=1|b=1|m=0")
+                                                        _plan_mt2)
                     _spec2 = _extract_json_obj(_ptxt2)
                     if _spec2 is not None:
                         _ptxt, _pdt, _pmeta = _ptxt2, _pdt2, _pmeta2
@@ -376,10 +372,8 @@ def main():
                      if sid not in done and all(d in done for d in steps[sid]["deps"])]
             if not ready:
                 break
-            remaining = len(steps) - len(done)
             # P4 遗留修正：b 用**层宽**（结构属性）而不是 len(ready)
             # （后者随执行进度跳变，不是稳定的并行度信号）
-            nbranch = _max_width_remaining(steps, done)
             _early_exit_mode = _get_early_exit_mode()
 
             def do(sid):
@@ -450,31 +444,6 @@ def main():
                     prompt = str(_own)
                 else:
                     prompt = base_q + ("\n\n" + ctx if ctx else "") + _sfx
-                if os.environ.get("CERES_SCHED", "srpt") == "fcfs":
-                    # 对照组：抹掉结构信息，调度退化为先来先服务
-                    sig = _sps_sig_uniform()
-                else:
-                    # w= 预估总 token 数（工作量维度，§169）。
-                    # 现有 s= 只有 1/2/4/7 几档，在异构多应用负载里
-                    # 同步数但 token 差 10 倍的请求会得到相同优先级，
-                    # 排序退化为 FCFS（仿真：p90 差 40~54%）。
-                    # w = 剩余步数 × 每步预算，是服务时间的良好代理
-                    # （仿真中与 oracle 结果完全一致）。
-                    _w_est = int(remaining) * int(_mt)
-                    # P4：s= / r= 用**关键路径**而不是总步数。
-                    # 并行分支的墙钟时间由最长链决定；总步数会高估。
-                    # w= 仍用总 token（总计算量），两者回答不同问题。
-                    _cp = _critical_path_remaining(steps, done)
-                    _cp = _cp if _cp > 0 else 1
-                    # LAS_ATTAINED (R56)：a= 表示本请求**已完成**的步数。
-                    # 队列里每个步骤是独立条目，balancer 不知道它属于哪个 workflow、
-                    # 已经做过几步 —— 所以必须由前端显式告知，才能实现
-                    # Least Attained Service（按"已获得的服务量"排序，饥饿自由）。
-                    sig = _sps_sig(critical_path=_cp, branches=nbranch,
-                                   attained=len(done), budget=_w_est,
-                                   has_key=bool(sp.get("reuse_key")),
-                                   key=sp.get("reuse_key"),
-                                   tid=r.get("tid", ""))
                 # LTS 缓存键：prompt=旧行为；struct=结构化键（同题不同格式/空白也能命中）
                 # STEP_KEY_T1 (P3/T1)：如果这一步带了 reuse_key，就用它当缓存键。
                 #
@@ -616,7 +585,7 @@ def main():
                 # 不传就无法复现它的调度语义。
                 _agent = str(sp.get("kind") or "solve")
                 if sp.get("kind") == "plan":
-                    txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud, sig,
+                    txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
                                                  stop=["\n\n"], agent=_agent)
                     with lock:
                         _LLM_STAT["calls"] += 1
@@ -630,7 +599,7 @@ def main():
                         if _tk is not None:
                             _plan_stop_stat["tok_sum"] += int(_tk)
                 else:
-                    txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud, sig,
+                    txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
                                                  agent=_agent)
                     with lock:
                         _LLM_STAT["calls"] += 1
@@ -734,9 +703,7 @@ def main():
                             pass
                     if _dec_pair:
                         _EARLY_EXIT_TRIGGERS["gate_pass"] += 1
-                        _legacy = os.environ.get("CERES_LAS_MODE", "siblings") == "legacy"
-                        _skip_now = ([x for x in order_sids if x not in done and x != _sid0]
-                                     if _legacy else find_redundant_siblings(steps, ready, _sid0))
+                        _skip_now = find_redundant_siblings(steps, ready, _sid0)
                         with lock:
                             _EARLY_EXIT_STATS["exit"] += 1
                             _EARLY_EXIT_STATS["skip"] += len(_skip_now)
@@ -749,10 +716,7 @@ def main():
                                 _viz.las_exit(str(r.get("tid") or r.get("qid")), _sid0, _skip_now)
                             except Exception:
                                 pass
-                        if _legacy:
-                            _early_exit_result = _txt0
-                            break
-                        # siblings 模式：只跳过等价兄弟，其余步继续执行
+                        # 只跳过等价兄弟，其余步继续执行
                         if len(done) < len(steps):
                             continue
                     # gate 未通过 => 补跑兄弟，保持原语义
@@ -792,8 +756,7 @@ def main():
                         except Exception:
                             pass
                     if _dec_one:
-                        _legacy = os.environ.get("CERES_LAS_MODE", "siblings") == "legacy"
-                        _can_exit = _legacy or can_exit_workflow(steps, ready[0], done)
+                        _can_exit = can_exit_workflow(steps, ready[0], done)
                         if _can_exit:
                             _early_exit_result = outs.get(ready[0], "")
                             _skip_now = [x for x in order_sids if x not in done and x != ready[0]]
@@ -913,7 +876,6 @@ def main():
             pred = extract_answer(raw) if str(task_type) in ("gsm8k", "math") else raw
             calls = meta.get("calls", 0)
         else:
-            sig = build_signature(task_type, maxtok=int(r.get("maxtok") or 0))
             if os.environ.get("CERES_EXPERT", "0") in ("1", "2") and r.get("expert"):
                 # 异构多智能体：按 expert 标签选人格（同一套模板，只换人格行）
                 _exp = str(r.get("expert"))
@@ -929,7 +891,7 @@ def main():
                                 "correct option.\nAnswer with a single letter (A/B/C/D).\n"
                                 f"\nQuestion: {_q}\n\nAnswer:")
                 text, dt, meta = ask_direct(a.balancer, q_expert,
-                                            int(r.get("maxtok") or a.max_tokens), sig)
+                                            int(r.get("maxtok") or a.max_tokens))
                 _lts_note_service(dt)      # P6
                 pred, calls = extract_answer(text) if r.get("fmt") == "numeric" else text, 1
                 if not warm:
@@ -964,7 +926,7 @@ def main():
                 _hi = int(os.environ.get("CERES_AB_HI", "256"))
                 _lo = int(os.environ.get("CERES_AB_LO", "64"))
                 _budget = _hi if len(str(r.get("question", ""))) >= _thr else _lo
-                text, dt, meta = ask_direct(a.balancer, q, _budget, sig)
+                text, dt, meta = ask_direct(a.balancer, q, _budget)
                 _lts_note_service(dt)      # P6
                 pred, calls = extract_answer(text), 1
             elif a.mode == "esc" and task_type == "gsm8k" and not warm:
@@ -972,11 +934,11 @@ def main():
                 # 这是"只在需要时多花算力"的 DyFlow 式动态策略。
                 _lo = int(os.environ.get("CERES_ESC_LO", "128"))
                 _hi = int(os.environ.get("CERES_ESC_HI", "256"))
-                text, dt, meta = ask_direct(a.balancer, q, _lo, sig)
+                text, dt, meta = ask_direct(a.balancer, q, _lo)
                 _lts_note_service(dt)      # P6
                 calls = 1
                 if str(meta.get("finish_reason") or "") == "length":
-                    text2, dt2, meta = ask_direct(a.balancer, q, _hi, sig)
+                    text2, dt2, meta = ask_direct(a.balancer, q, _hi)
                     text, dt, calls = text2, dt + dt2, 2
                 pred = extract_answer(text)
             elif a.mode == "sv" and task_type == "gsm8k" and not warm:
@@ -984,19 +946,19 @@ def main():
                 # 第一段 128 写草稿，第二段 128 拿到草稿做核对与改错。
                 # 与分支采样不同，第二段看到的是第一段的输出，属于新增信息而非重复采样。
                 half = max(32, a.max_tokens // 2)
-                draft, dt1, _ = ask_direct(a.balancer, q, half, sig)
+                draft, dt1, _ = ask_direct(a.balancer, q, half)
                 draft_ans = extract_answer(draft)
                 vprompt = (q + " " + (draft or "") +
                            "\n\nCheck the solution above carefully. If any step or the final "
                            "number is wrong, fix it and recompute.\n"
                            "The last line must be exactly: Final answer: <number>")
-                text, dt2, meta = ask_direct(a.balancer, vprompt, half, sig)
+                text, dt2, meta = ask_direct(a.balancer, vprompt, half)
                 fixed = extract_answer(text)
                 pred, calls, dt = (fixed or draft_ans), 2, dt1 + dt2
             else:
                 # 逐请求预算：混合成本负载用（数据集里的 maxtok 字段优先）
                 _mt = int(r.get("maxtok") or a.max_tokens)
-                text, dt, meta = ask_direct(a.balancer, q, _mt, sig)
+                text, dt, meta = ask_direct(a.balancer, q, _mt)
                 pred, calls = extract_answer(text), 1
             # ---- LTS L2：跨请求复用（只在 temperature=0 的确定性解码下启用，
             # 同一 prompt 重算会得到同一答案，所以复用不改变质量）
@@ -1016,7 +978,7 @@ def main():
                 outs = [None] * b
 
                 def _one(k):
-                    outs[k] = ask_direct(a.balancer, q, per, sig)[0]
+                    outs[k] = ask_direct(a.balancer, q, per)[0]
 
                 ths = [threading.Thread(target=_one, args=(k,)) for k in range(b)]
                 for t in ths:

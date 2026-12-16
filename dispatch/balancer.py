@@ -1489,19 +1489,12 @@ def make_handler(bal: Balancer, wait_timeout: float = 120.0):
                 bal._probe_done.wait(timeout=30.0)
             except Exception:
                 pass
-            sig = req.get("signature") or "s=2|b=1|m=0"
-            # 取出本步的键指纹（sig.py 的 k= 字段），供前缀亲和派发使用。
-            # 注意：这里 `self` 是 HTTP handler，balancer 对象是 `bal`。
-            try:
-                from sig import parse as _sig_parse
-                _sp = _sig_parse(sig) or {}
-                bal._cur_k = str(_sp.get("k") or "")
-                bal._cur_w = int(_sp.get("w") or 0)
-                bal._cur_a = int(_sp.get("a") or 0)
-                bal._cur_s = int(_sp.get("s") or 2)
-            except Exception:
-                bal._cur_k = ""
-                bal._cur_w = 0
+            # 旧派发器保留兼容：不再解析结构签名，键/工作量/已服务步数取默认值
+            sig = "s=2|b=1|m=0"
+            bal._cur_k = ""
+            bal._cur_w = 0
+            bal._cur_a = 0
+            bal._cur_s = 2
             max_tokens = int(req.get("max_tokens", 128))
             slot = bal.submit(req.get("prompt", ""), max_tokens, sig,
                           float(req.get("temperature") or 0.0),

@@ -25,7 +25,6 @@ DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依�
 │   ├── preble_balancer.py  L2 前缀感知派发器（HTTP 服务，默认 :8280）
 │   ├── balancer.py         另一套派发器（双哈希候选 + 优先级）
 │   ├── orchestrator.py     另一条执行路径（/solve 编排服务）
-│   ├── signature.py        结构签名 s/b/m
 │   └── preble_boot.py      导入 Preble 前替换 tokenizer
 │
 ├── decide/gate.py          提前退出控制器（输出判定）
@@ -40,8 +39,7 @@ DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依�
 ├── Kairos/serving/
 │   ├── run_trace.sh        实验驱动：按 trace 发请求并汇总指标
 │   ├── frontend.py         前端壳（调用 workflow.engine.main）
-│   ├── cache_key.py        结构化缓存键
-│   └── sig.py              签名构造
+│   └── cache_key.py        结构化缓存键
 │
 ├── data/
 │   ├── datasets/         实验数据集（JSONL，每题含 steps/deps/answer）
@@ -195,7 +193,6 @@ python viz/server.py
 | `CERES_WF_CACHE` | `1` | L1 步骤级答案缓存开关 |
 | `CERES_WF_PLAN_MODE` | `basic` | 工作流规划模式：`basic` 用数据集 DAG；`dynamic` 允许模型重写 DAG |
 | `CERES_LAS_EXIT` | `1` | 结构感知提前退出开关；`0` 关闭 |
-| `CERES_LAS_MODE` | `siblings` | `siblings` 只跳过等价兄弟；`legacy` 复现旧行为 |
 | `CERES_LAS_THETA` | `0.0` | 提前退出阈值 |
 | `CERES_TRANSPORT` | `direct` | 到派发器的通路 |
 

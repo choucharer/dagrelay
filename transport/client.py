@@ -11,7 +11,6 @@ from cache_key import make_key  # LTS 结构化缓存键
 import re
 import threading
 import time
-from sig import build as _sps_sig, uniform as _sps_sig_uniform
 from concurrent.futures import ThreadPoolExecutor
 import urllib.error
 import urllib.request
@@ -90,7 +89,7 @@ def _stop_list():
             _STOP = []
     return _STOP
 
-def ask_direct(balancer_url: str, prompt: str, max_tokens: int, sig: str,
+def ask_direct(balancer_url: str, prompt: str, max_tokens: int,
                temperature: float = 0.0, stop=None, agent: str = "solve") -> tuple:
     t0 = time.time()
     # ===== A1 / A2（§157）：统一共享前缀 =====
@@ -108,7 +107,7 @@ def ask_direct(balancer_url: str, prompt: str, max_tokens: int, sig: str,
     _pre = os.environ.get("CERES_SHARED_PREAMBLE", "")
     if _pre:
         prompt = _pre + prompt
-    body = {"prompt": prompt, "max_tokens": max_tokens, "signature": sig,
+    body = {"prompt": prompt, "max_tokens": max_tokens,
             "temperature": temperature}
     # CERES_METADATA_D1 (P7/D1)：真基线 Ceres-main 的 /generate **强制**要 metadata
     # （它 pop 出来后读 agent_name 与 msg_id 去查 PRIORITY_TABLE / 事件表）。
