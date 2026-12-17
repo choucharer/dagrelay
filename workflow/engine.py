@@ -65,6 +65,13 @@ except Exception:  # noqa: BLE001
 
 from workflow.structure import *
 
+from workflow.reuse import (
+    compute_signature as _compute_reuse_sig,
+    classify_execution as _classify_execution,
+    static_recipe_signature as _static_recipe,
+    group_ready_equivalents as _group_ready_equiv,
+)
+
 from memory.store import *
 
 from decide.gate import *
@@ -72,25 +79,28 @@ from decide.gate import *
 from transport.client import *
 
 
-def are_steps_equivalent(steps, a, b):
-    """两个步骤是否是"同一子问题的重复"：kind 相同，且 reuse_key 相同或 suffix 相同。"""
+def are_steps_equivalent(steps, a, b, infos=None):
+    """统一等价判定（P0/P1）：优先用运行期计算签名；无签名上下文时只比较静态配方。"""
     A, B = steps.get(a) or {}, steps.get(b) or {}
-    if (A.get("kind") or "") != (B.get("kind") or ""):
+    if str(A.get("kind") or "") != str(B.get("kind") or ""):
         return False
-    ra, rb = (A.get("reuse_key") or ""), (B.get("reuse_key") or "")
-    if ra and rb:
-        return str(ra) == str(rb)
-    sa, sb = (A.get("suffix") or ""), (B.get("suffix") or "")
-    return bool(sa) and sa == sb
+    if infos is not None and a in infos and b in infos:
+        ia, ib = infos[a], infos[b]
+        if not (ia.get("shareable") and ib.get("shareable")):
+            return False
+        ka = ia.get("equiv_key") or ia.get("sig") or ""
+        kb = ib.get("equiv_key") or ib.get("sig") or ""
+        return bool(ka) and ka == kb
+    return _static_recipe(A) == _static_recipe(B)
 
 
-def find_redundant_siblings(steps, ready, sid0):
-    """并行分支：只返回与 sid0 等价的兄弟（这些才可以跳过）。"""
-    return [x for x in ready if x != sid0 and are_steps_equivalent(steps, x, sid0)]
+def find_redundant_siblings(steps, ready, sid0, infos=None):
+    """只返回与 sid0 等价的 shareable 兄弟；独立采样步骤（independent）永不列入。"""
+    return [x for x in ready if x != sid0 and are_steps_equivalent(steps, x, sid0, infos)]
 
 
-def can_exit_workflow(steps, sid0, done):
-    """单步分支：仅当剩余步全部是"等价兄弟"（且不引入新依赖）时才允许整图提前交付。"""
+def can_exit_workflow(steps, sid0, done, infos=None):
+    """单步分支：仅当剩余步全是等价且可共享的兄弟（且不引入新依赖）时才允许整图交付。"""
     rem = [s for s in steps if s not in done and s != sid0]
     if not rem:
         return True
@@ -98,7 +108,7 @@ def can_exit_workflow(steps, sid0, done):
     for s in rem:
         if not set(steps[s].get("deps") or []) <= done2:
             return False
-        if not are_steps_equivalent(steps, s, sid0):
+        if not are_steps_equivalent(steps, s, sid0, infos):
             return False
     return True
 
@@ -367,11 +377,89 @@ def main():
                     print(f"[dynamic-plan] parse failed, fallback to static DAG "
                           f"(got {str(_ptxt)[:60]!r})", flush=True)
         _early_exit_result = None
+        _sig_on = os.environ.get("CERES_REUSE_SIG", "1") == "1"
+        _sem_on = _sig_on and os.environ.get("CERES_REUSE_SEMANTIC", "0") == "1"
+        _sem_mode = os.environ.get("CERES_REUSE_SEMANTIC_MODE", "verify")
+        try:
+            _sim_thr = float(os.environ.get("CERES_REUSE_SIM_THRESHOLD", "0.35"))
+        except (TypeError, ValueError):
+            _sim_thr = 0.35
+        _reuse_obs = {}
+        _prep = {}
+
+        def _ro_inc(k, n=1):
+            with lock:
+                _reuse_obs[k] = int(_reuse_obs.get(k, 0)) + int(n)
+
+        def _make_step_info(sid):
+            """P0/P1：在冗余检测之前，为 ready 步骤生成有效 prompt、配置和运行期计算签名。"""
+            sp = steps[sid]
+            kind = str(sp.get("kind") or "")
+            own = sp.get("own_prompt")
+            if own:
+                prompt = str(own)
+                used_deps = []
+            else:
+                _deps_u = [d for d in (sp.get("deps") or [])
+                           if not (steps[d].get("kind") == "plan"
+                                   and os.environ.get("CERES_WF_PLAN_INJECT", "0") != "1")]
+                ctx_u = "\n\n".join("[%s] %s" % (d, outs.get(d, "")) for d in _deps_u)
+                if kind == "plan" and not _dyn:
+                    sfx_u = _PLAN_SUFFIX["basic"]
+                else:
+                    sfx_u = plan_suffix_for(kind, sp.get("suffix") or "")
+                prompt = base_q + ("\n\n" + ctx_u if ctx_u else "") + sfx_u
+                used_deps = _deps_u
+            bud_u = _mt
+            if os.environ.get("CERES_WF_BUDGET", "1") == "1" and kind in ("plan", "vote", "combine"):
+                bud_u = min(_mt, 64)
+            try:
+                temp_u = float(sp.get("temperature", os.environ.get("CERES_WF_TEMP", "0.0")) or 0.0)
+            except (TypeError, ValueError):
+                temp_u = 0.0
+            if kind == "plan":
+                temp_u = 0.0
+            cfg_u = {"model_fp": _MODEL_FP, "budget": int(bud_u), "max_tokens": int(_mt),
+                     "stop_mode": "plan-stop" if kind == "plan" else "gen",
+                     "temperature": round(float(temp_u), 4)}
+            if _sig_on:
+                dep_ctx_u = [[str(d), hashlib.sha256(str(outs.get(d, "")).encode("utf-8", "ignore")).hexdigest()]
+                             for d in used_deps]
+                sig_u = _compute_reuse_sig(kind, prompt, dep_ctx_u, cfg_u)
+            else:
+                sig_u = ""
+                _is_leaf_u = not (sp.get("deps") or [])
+                # 兼容路径：仍把运行期复用键生成提前到检测之前（仅叶子 own_prompt 且无显式键）
+                if (os.environ.get("CERES_WF_SKEY", "1") == "1" and _is_leaf_u
+                        and not sp.get("reuse_key") and sp.get("own_prompt")):
+                    _body_u = sp.get("skey_body")
+                    sp["reuse_key"] = _skey_normalize(_body_u if _body_u else sp["own_prompt"])
+                    sp["_skey_auto"] = True
+            policy_u = _classify_execution(sp, steps)
+            cfg_fp_u = "|cfg:%s|%d|%s|t%.4g" % (_MODEL_FP, int(bud_u), cfg_u["stop_mode"], float(temp_u))
+            return {"sid": sid, "kind": kind, "prompt": prompt, "budget": int(bud_u),
+                    "temperature": float(temp_u), "cfg_fp": cfg_fp_u, "sig": sig_u,
+                    "shareable": (policy_u != "independent"), "policy": policy_u,
+                    "is_leaf": not (sp.get("deps") or []), "own": bool(own),
+                    "model_cfg": cfg_u, "equiv_key": sig_u}
+
         while len(done) < len(steps):
             ready = [sid for sid in order_sids
                      if sid not in done and all(d in done for d in steps[sid]["deps"])]
             if not ready:
                 break
+            _prep = {}
+            for _s in ready:
+                _prep[_s] = _make_step_info(_s)
+            if _sig_on:
+                _ro_inc("sig_ready", len(ready))
+                _gst = _group_ready_equiv(ready, _prep, _sem_on, _sem_mode, _sim_thr)
+                for _k, _v in _gst.items():
+                    if _v:
+                        _ro_inc(_k, _v)
+                for _s in ready:
+                    if not _prep[_s]["shareable"]:
+                        _ro_inc("indep_ready")
             # P4 遗留修正：b 用**层宽**（结构属性）而不是 len(ready)
             # （后者随执行进度跳变，不是稳定的并行度信号）
             _early_exit_mode = _get_early_exit_mode()
@@ -415,112 +503,41 @@ def main():
                         from collections import Counter as _C
                         top = _C(cand).most_common()
                         return sid, f"Final answer: {top[0][0]}"
-                # A1：plan 类步骤的输出不注入解题提示（实测注入会拉低准确率）
-                _deps = [d for d in sp["deps"]
-                         if not (steps[d].get("kind") == "plan"
-                                 and os.environ.get("CERES_WF_PLAN_INJECT", "0") != "1")]
-                ctx = "\n\n".join(f"[{d}] {outs[d]}" for d in _deps)
-                # plan 步骤的 suffix 由 CERES_WF_PLAN_MODE 决定（§183）：
-                #   basic   -> 原始（一行、禁数字）
-                #   rich    -> 允许数字、要求中间值
-                #   dynamic -> 要求输出 JSON 子问题（供动态建图用）
-                # DYN_SKIPPED：dynamic 被 cp 门槛跳过时，plan 必须回退到 basic suffix。
-                # 否则 plan 仍被要求输出长 JSON（白生成 + prompt 变长），
-                # 实测让 cp=2 的请求单次生成慢 23%、延迟 +0.39s。
-                if sp.get("kind") == "plan" and not _dyn:
-                    _sfx = _PLAN_SUFFIX["basic"]
-                else:
-                    _sfx = plan_suffix_for(sp.get("kind"), sp.get("suffix") or "")
-                # OWN_PROMPT_F2 (P3/F2)：子问题必须**自包含**才能在跨题之间复用。
-                #
-                # 原来 prompt 恒为  base_q + ctx + suffix，而 base_q 是**整道题**。
-                # 于是"同一个子问题"在不同题目里的 prompt 并不相同 => 按子问题文本缓存
-                # 必然返回在别的语境下算出的答案（E8 实测 acc −14.6pp）。
-                #
-                # 现在：若 step 自带 own_prompt，就**只用它**（自包含、与整题无关），
-                # 这样"文本相同 ⇒ prompt 相同 ⇒ 答案可安全复用"成立。
-                _own = sp.get("own_prompt")
-                if _own:
-                    prompt = str(_own)
-                else:
-                    prompt = base_q + ("\n\n" + ctx if ctx else "") + _sfx
-                # LTS 缓存键：prompt=旧行为；struct=结构化键（同题不同格式/空白也能命中）
-                # STEP_KEY_T1 (P3/T1)：如果这一步带了 reuse_key，就用它当缓存键。
-                #
-                # 原来的缓存键由 **整题文本**（question=base_q）参与构造，
-                # 所以两道不同的题即使共享同一个子步骤，键也必然不同 => 跨题复用率恒为 0。
-                # 这正是 R57 查到的 `reuse_key = plan:<qid>` 那个机械缺陷的同源问题。
-                #
-                # 现在：step 的 reuse_key 由上游（DyFlow/数据集）给出，且按 T3 第②层
-                # 用"子问题文本哈希"而不是结果值构造 => 文本相同才命中，天然安全。
-                # 只在显式开启时使用（CERES_STEP_KEY=1），验证通过后再进主路径。
-                # STEP_KEY_LEAF_ONLY (P3/T3 第②层)：**只有叶子步骤**（无 deps）才能用
-                # reuse_key 当缓存键。
-                #
-                # 反例（E8 实测）：knob 数据集的 combine 步 reuse_key 是常量 `combine:sum2`，
-                # 与题目无关 => 第一题的合并答案被返回给所有题 => 命中 151 次、
-                # 准确率从 58.3% 崩到 23.3%。
-                #
-                # 原则：叶子步骤的答案**只依赖它自己的文本** => 按文本哈希缓存是安全的；
-                # 非叶子步骤的答案依赖**输入值** => 必须把 deps 的答案也放进键（或干脆不缓存）。
-                # 这里采用后者（不缓存），因为它天然安全且不需要额外指纹。
-                # P3 已通过预注册判据（knob40：均值 −14.0%、acc +0.0pp、3 次重复，
-                # 对照 knob0 只有 −1.6%）=> 按原则②进主路径，默认开启。
-                # CERES_STEP_KEY=0 为明确命名的消融/复现路径。
-                _is_leaf = not (sp.get("deps") or [])
-                # WF_SKEY_RUNTIME：系统自己产键（不依赖数据集是否填了 reuse_key）
-                #
-                # SKEY_DEFAULT_ON（R87）：默认值由 "0" 改为 "1"。
-                #   E14 已用 3 次重复验证"运行时产键 ≡ 离线产键"
-                #   （命中 84 vs 84、token +0.9%、acc 相同），故提升为主路径。
-                #   语义：**数据集给了键就用数据集的；没给就由系统从 own_prompt 补算**。
-                #   因此对已有的 A/B/D/E（wf200 的 plan:<qid> 键、knob 的显式键）是 no-op，
-                #   只对"有 own_prompt 但没给键"的数据集起作用（如 knob40_nokey）。
-                #
-                # ⚠️ 与 Preble 改造（目标 A1/A2）的冲突点，务必注意：
-                #   A1 会给所有子问题加统一的 SHARED_PREAMBLE，而这里哈希的是
-                #   **整个 own_prompt**。若 preamble 写进 own_prompt 后再产键，
-                #   键就会**包含 preamble** ⇒ 一旦调整 preamble，全部键失效（缓存雪崩）。
-                #   因此 A1 落地时必须改为"只哈希子问题本体"（例如给 step 增加
-                #   `skey_body` 字段，或在此处剥掉 preamble 前缀）。见目标 A2。
-                if (os.environ.get("CERES_WF_SKEY", "1") == "1"
-                        and _is_leaf and not sp.get("reuse_key")
-                        and sp.get("own_prompt")):
-                    _body = sp.get("skey_body")
-                    sp["reuse_key"] = _skey_normalize(
-                        _body if _body else sp["own_prompt"])
-                    # L1_STRICT：标记"键由 prompt 派生"（等价性由构造保证）
-                    sp["_skey_auto"] = True
-                # L1_STRICT（④）：先把"这一步实际会用的生成预算"确定下来，
-                # 好把它与模型版本一起写进缓存键——否则同 reuse_key 但预算不同会误命中。
-                _bud = _mt
-                _kind = sp.get("kind")
-                if os.environ.get("CERES_WF_BUDGET", "1") == "1":
-                    if _kind in ("plan", "vote", "combine"):
-                        _bud = min(_mt, 64)
-                _cfg_fp = "|cfg:%s|%d|%s" % (_MODEL_FP, _bud,
-                                             "plan-stop" if _kind == "plan" else "gen")
-                _step_key = (sp.get("reuse_key")
-                             if (os.environ.get("CERES_STEP_KEY", "1") == "1" and _is_leaf)
-                             else None)
+                _info = _prep.get(sid)
+                if _info is None:
+                    _info = _make_step_info(sid)
+                prompt = _info["prompt"]
+                _bud = _info["budget"]
+                _kind = _info["kind"]
+                _cfg_fp = _info["cfg_fp"]
+                _temp = _info["temperature"]
+                _cache_ok = True
                 _t_key0 = time.perf_counter()
-                if _step_key:
-                    _ckey = "step:" + str(_step_key) + _cfg_fp
-                    # L1_STRICT：**数据集自带**的 reuse_key 并不能保证"同一个有效 prompt"
-                    # （反例：knob 的 combine 常量键 combine:sum2 被不同题共用）。
-                    # 因此这类键必须再带上有效 prompt 指纹；自动键由构造保证等价，不加。
-                    if not sp.get("_skey_auto"):
-                        _ckey += "|p:" + hashlib.sha1(
-                            str(prompt).encode("utf-8", "ignore")).hexdigest()[:12]
-                elif os.environ.get("CERES_CACHE_KEY", "struct") == "struct":
-                    _ckey = make_key("struct", prompt=prompt, question=base_q,
-                                     expert=r.get("expert", ""), fmt=r.get("fmt", ""),
-                                     kind=sp.get("kind", ""), step_id=sid,
-                                     dep_answers=[outs.get(d, "") for d in sp.get("deps", [])]) + _cfg_fp
+                if _sig_on:
+                    if _info["shareable"]:
+                        _ckey = "sig:" + _info["sig"]
+                    else:
+                        _ckey = None
+                        _cache_ok = False
+                        _ro_inc("l1_indep_bypass")
                 else:
-                    _ckey = prompt + _cfg_fp
+                    _is_leaf = _info["is_leaf"]
+                    _step_key = (sp.get("reuse_key")
+                                 if (os.environ.get("CERES_STEP_KEY", "1") == "1" and _is_leaf)
+                                 else None)
+                    if _step_key:
+                        _ckey = "step:" + str(_step_key) + _cfg_fp
+                        if not sp.get("_skey_auto"):
+                            _ckey += "|p:" + hashlib.sha1(str(prompt).encode("utf-8", "ignore")).hexdigest()[:12]
+                    elif os.environ.get("CERES_CACHE_KEY", "struct") == "struct":
+                        _ckey = make_key("struct", prompt=prompt, question=base_q,
+                                         expert=r.get("expert", ""), fmt=r.get("fmt", ""),
+                                         kind=sp.get("kind", ""), step_id=sid,
+                                         dep_answers=[outs.get(d, "") for d in sp.get("deps", [])]) + _cfg_fp
+                    else:
+                        _ckey = prompt + _cfg_fp
                 _COST["key"].append((time.perf_counter() - _t_key0) * 1000.0)
-                if os.environ.get("CERES_WF_CACHE", "1") == "1":
+                if _cache_ok and _ckey is not None and os.environ.get("CERES_WF_CACHE", "1") == "1":
                     _t_get0 = time.perf_counter()
                     hit = _WF_CACHE.get(_ckey)
                     _COST["get"].append((time.perf_counter() - _t_get0) * 1000.0)
@@ -528,6 +545,8 @@ def main():
                         with lock:
                             results_hits[0] += 1
                             _hits_local[0] += 1
+                            if _sig_on:
+                                _reuse_obs["l1_sig_hit"] = int(_reuse_obs.get("l1_sig_hit", 0)) + 1
                         return sid, hit
                 # ---- M4：计划级复用（只作用于 plan 步骤）----
                 _pkey = None
@@ -586,7 +605,8 @@ def main():
                 _agent = str(sp.get("kind") or "solve")
                 if sp.get("kind") == "plan":
                     txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
-                                                 stop=["\n\n"], agent=_agent)
+                                                 stop=["\n\n"], agent=_agent,
+                                                 temperature=0.0)
                     with lock:
                         _LLM_STAT["calls"] += 1
                         _LLM_STAT["ctok"] += int((_meta or {}).get("completion_tokens") or 0)
@@ -600,7 +620,7 @@ def main():
                             _plan_stop_stat["tok_sum"] += int(_tk)
                 else:
                     txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
-                                                 agent=_agent)
+                                                 agent=_agent, temperature=_temp)
                     with lock:
                         _LLM_STAT["calls"] += 1
                         _LLM_STAT["ctok"] += int((_meta or {}).get("completion_tokens") or 0)
@@ -642,7 +662,7 @@ def main():
                                 _LTS_EVICT[0] = _LTS_EVICT[0] + 1
                     with lock:
                         _plan_stats["miss"] += 1
-                if os.environ.get("CERES_WF_CACHE", "1") == "1":
+                if _cache_ok and _ckey is not None and os.environ.get("CERES_WF_CACHE", "1") == "1":
                     try:
                         _min_seen = int(os.environ.get("CERES_LTS_MIN_SEEN", "1"))
                     except (TypeError, ValueError):
@@ -650,42 +670,42 @@ def main():
                     with lock:
                         _LTS_SEEN[_ckey] = _LTS_SEEN.get(_ckey, 0) + 1
                         _seen_now = _LTS_SEEN[_ckey]
+                        if _sig_on and _seen_now >= _min_seen and str(txt or "").strip():
+                            _reuse_obs["l1_sig_store"] = int(_reuse_obs.get("l1_sig_store", 0)) + 1
                     if _seen_now >= _min_seen and str(txt or "").strip():
                         _WF_CACHE[_ckey] = txt   # 修复：空响应不写缓存（防污染）
                         _lts_enforce_capacity()      # P6：超限按净收益淘汰
                 return sid, txt
 
-            # 冗余分支检测：真正的冗余是**并行兄弟**，不是串行的多余一步。
-            # wf200 的 4 步题中 s2a/s2b 都只依赖 s1 => 同时 ready => 并行派发。
-            # 所以必须在这里拦：只跑第一个，gate 通过就退出（跳过 s2b 与 combine）。
+            # P0/P1：冗余检测只用统一的“运行期计算签名 + 共享策略”，不再依赖 reuse_key/again。
             if _early_exit_mode and _early_exit_result is None and len(ready) >= 2:
+                _EARLY_EXIT_TRIGGERS["see2"] += 1
                 _all_solve = all(steps[_x].get("kind") in ("solve", "vote") for _x in ready)
                 _same_dep = len({tuple(sorted(steps[_x].get("deps") or [])) for _x in ready}) == 1
-                # 重复证据：光"同 deps + 都是 solve"**不足以**判定它们是重复任务。
-                # 反例（E8 实测）：knob 数据集里 s1/s2 的 deps 都是 []，但它们是**两个不同的
-                # 子问题**；按旧判据会被当成重复对、跳掉第二个 => acc 从 58.3% 掉到 44.2%。
-                # 现在要求**有「确实是同一件事」的证据**，两种任一成立：
-                #   ① 两者都有 reuse_key 且相同（说明是同一个子问题）
-                #   ② 两者都没有 reuse_key，且后者的 suffix 含 "again"
-                #      （wf200 的四步题正是 s2a="Solve it step by step" / s2b="Solve it **again** independently"）
-                _rks = [(steps[_x].get("reuse_key") or "") for _x in ready]
-                _sufs = [((steps[_x].get("suffix") or "").lower()) for _x in ready]
-                _dup_ev = False
-                if all(_rks):
-                    _dup_ev = len(set(_rks)) == 1
-                elif not any(_rks):
-                    _dup_ev = any("again" in _t for _t in _sufs[1:])
-                _EARLY_EXIT_TRIGGERS["see2"] += 1
                 if _all_solve:
                     _EARLY_EXIT_TRIGGERS["all_solve"] += 1
                 if _same_dep:
                     _EARLY_EXIT_TRIGGERS["same_dep"] += 1
-                if _dup_ev:
+                _sid0, _sibs = None, []
+                for _cand in ready:
+                    if _sig_on:
+                        _cs = find_redundant_siblings(steps, ready, _cand, _prep)
+                    else:
+                        # 兼容路径（CERES_REUSE_SIG=0）：仅显式且相同的 reuse_key，不使用关键词
+                        _rk0 = steps[_cand].get("reuse_key") or ""
+                        _cs = [x for x in ready if x != _cand and _rk0
+                               and steps[x].get("kind") == steps[_cand].get("kind")
+                               and (steps[x].get("reuse_key") or "") == _rk0]
+                    if _cs:
+                        _sid0, _sibs = _cand, _cs
+                        break
+                if _sid0 is not None:
                     _EARLY_EXIT_TRIGGERS["dup_ev"] += 1
-                if _all_solve and _same_dep and _dup_ev:
                     _EARLY_EXIT_TRIGGERS["branch"] += 1
+                    if _sig_on:
+                        _ro_inc("sig_dup_groups")
+                        _ro_inc("sig_dup_sibs", len(_sibs))
                     _pt0 = time.time()
-                    _sid0 = ready[0]
                     _, _txt0 = do(_sid0)
                     outs[_sid0] = _txt0
                     done.add(_sid0)
@@ -703,24 +723,26 @@ def main():
                             pass
                     if _dec_pair:
                         _EARLY_EXIT_TRIGGERS["gate_pass"] += 1
-                        _skip_now = find_redundant_siblings(steps, ready, _sid0)
                         with lock:
                             _EARLY_EXIT_STATS["exit"] += 1
-                            _EARLY_EXIT_STATS["skip"] += len(_skip_now)
-                            _EARLY_EXIT_STATS["skip_sib"] = _EARLY_EXIT_STATS.get("skip_sib", 0) + len(_skip_now)
-                        for _x in _skip_now:
+                            _EARLY_EXIT_STATS["skip"] += len(_sibs)
+                            _EARLY_EXIT_STATS["skip_sib"] = _EARLY_EXIT_STATS.get("skip_sib", 0) + len(_sibs)
+                        if _sig_on:
+                            _ro_inc("sig_skipped_sibs", len(_sibs))
+                        for _x in _sibs:
                             done.add(_x)
-                            outs[_x] = _txt0   # 等价兄弟复用同一输出，避免后继取 outs 时 KeyError
+                            outs[_x] = _txt0
                         if _viz is not None and _viz.enabled():
                             try:
-                                _viz.las_exit(str(r.get("tid") or r.get("qid")), _sid0, _skip_now)
+                                _viz.las_exit(str(r.get("tid") or r.get("qid")), _sid0, _sibs)
                             except Exception:
                                 pass
-                        # 只跳过等价兄弟，其余步继续执行
-                        if len(done) < len(steps):
-                            continue
-                    # gate 未通过 => 补跑兄弟，保持原语义
-                    for _x in ready[1:]:
+                    else:
+                        if _sig_on:
+                            _ro_inc("gate_fail_fallback", len(_sibs))
+                    # 补跑本轮其余尚未完成的 ready（含 gate 失败时被暂缓的兄弟）
+                    _others = [x for x in ready if x not in done]
+                    for _x in _others:
                         _, _tx = do(_x)
                         outs[_x] = _tx
                         done.add(_x)
@@ -756,7 +778,7 @@ def main():
                         except Exception:
                             pass
                     if _dec_one:
-                        _can_exit = can_exit_workflow(steps, ready[0], done)
+                        _can_exit = can_exit_workflow(steps, ready[0], done, _prep if _sig_on else None)
                         if _can_exit:
                             _early_exit_result = outs.get(ready[0], "")
                             _skip_now = [x for x in order_sids if x not in done and x != ready[0]]
@@ -841,7 +863,8 @@ def main():
                                                     for _s in done), 1),
                                 # P0-1：本请求的生成 token 总数（供 s/token 指标）
                                 "ctok": int(sum(int((_meta_by_sid.get(_s) or {}).get("completion_tokens") or 0)
-                                                for _s in done))})
+                                                for _s in done)),
+                                "reuse": {str(_k): int(_v) for _k, _v in _reuse_obs.items()}})
             if _whole_key is not None:
                 with lock:
                     _WHOLE_CACHE[_whole_key] = pred
@@ -1161,6 +1184,12 @@ def main():
           f"skip_sib={_EARLY_EXIT_STATS.get('skip_sib', 0)} exit_graph={_EARLY_EXIT_STATS.get('exit_graph', 0)} "
           f"theta={os.environ.get('CERES_LAS_THETA', '0.0')}", flush=True)
     print("[las_trig] " + " ".join("%s=%d" % (k, v) for k, v in _EARLY_EXIT_TRIGGERS.items()),
+          flush=True)
+    _rsum = {}
+    for _x in results:
+        for _rk, _rv in (_x.get("reuse") or {}).items():
+            _rsum[_rk] = _rsum.get(_rk, 0) + int(_rv)
+    print("[reuse] " + " ".join("%s=%d" % (_k, _rsum[_k]) for _k in sorted(_rsum)),
           flush=True)
     print(json.dumps({"mode": a.mode, "n": n, "acc": round(acc, 1),
                       "mean": round(sum(durs) / max(1, n), 2),

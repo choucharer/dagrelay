@@ -1,6 +1,6 @@
 # DAGRelay
 
-DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依赖关系选择就绪步骤，识别可暂缓的重复求解分支。L1 步骤级答案缓存命中时直接返回历史输出。其余调用进入 L2 前缀感知派发器。派发器根据各实例的历史输入估计可复用前缀，使用本地适配的 Preble 选择器进行初选，再根据在途请求数决定是否改派。取得步骤输出后，提前退出控制器结合工作流结构和输出判定结果，决定跳过哪些步骤以及能否直接交付。
+DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依赖关系选择就绪步骤，并在冗余分支检测之前用运行时计算指纹识别重复求解分支。L1 步骤级答案缓存按同一计算指纹复用历史输出；显式要求独立采样的步骤不参与共享。其余调用进入 L2 前缀感知派发器。派发器根据各实例的历史输入估计可复用前缀，使用本地适配的 Preble 选择器进行初选，再根据在途请求数决定是否改派。取得步骤输出后，提前退出控制器结合工作流结构和输出判定结果，决定跳过哪些步骤以及能否直接交付。
 
 方法与机制对外使用全称：工作流执行器（Workflow Executor）、结构感知提前退出（Structure-Aware Early Exit）、冗余分支检测（Redundant Branch Detection）、提前退出控制器（Early Exit Controller）、L1 步骤级答案缓存（L1 Step-level Answer Cache）、L2 前缀感知派发器（L2 Prefix-aware Dispatcher）、前缀匹配（Prefix Matching）、基于 Preble 的实例选择（Preble-based Selector）、负载感知改派（Load-aware Rerouting）。
 
@@ -17,7 +17,8 @@ DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依�
 ├── preflight.py            开跑前预检
 │
 ├── workflow/               DAG 执行
-│   ├── engine.py           工作流执行器：调度步骤、查 L1、调模型、写缓存
+│   ├── engine.py           工作流执行器：调度步骤、运行时复用判定、查 L1、调模型、写缓存
+│   ├── reuse.py            运行时计算指纹、共享策略、语义候选检索与结构化验证
 │   ├── structure.py        依赖图与关键路径
 │   └── answers.py          答案解析与判分
 │
@@ -53,7 +54,8 @@ DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依�
 
 | 模块 | 职责 | 对外接口 |
 |---|---|---|
-| `workflow.engine` | 工作流执行器：读 DAG、调度就绪步骤、查缓存、调模型、汇总结果 | `main()`（命令行入口）；`run_workflow()` |
+| `workflow.engine` | 工作流执行器：读 DAG、调度就绪步骤、运行时复用判定、查缓存、调模型、汇总结果 | `main()`（命令行入口）；`run_workflow()` |
+| `workflow.reuse` | 运行时计算指纹、共享/独立采样策略、语义候选检索（P2）与结构化验证（P2） | `compute_signature()`、`classify_execution()`、`group_ready_equivalents()` |
 | `workflow.answers` | 从模型输出抽答案；GSM8K / MBPP 判分 | `extract_answer()`、`correct()` |
 | `dispatch.preble_balancer` | L2 前缀感知派发器：前缀匹配 → 基于 Preble 的实例选择 → 负载感知改派 | `POST /generate`、`GET /stats`、`GET /ledger`、`GET /health` |
 | `decide.gate` | 提前退出控制器：判断当前步骤输出是否可通过门控、是否可提前交付 | `_passes_early_exit_gate()` |
@@ -181,6 +183,28 @@ python viz/server.py
 `las_exit`（记录跳过的步骤）、`las_judge`（记录候选输出的门控结果）、
 `req_end`（总耗时 / 调用数 / 命中数）。
 
+---
+
+## 运行时复用与共享策略（P0/P1/P2）
+
+**P0 运行时复用前提前置、判定统一。** 每轮选出 `ready` 步骤后，执行器在冗余分支检测之前就为每个就绪步骤生成有效 prompt、配置指纹与运行时计算指纹（`workflow/reuse.py::compute_signature`）：
+`kind` + 有效 prompt（`own_prompt`，或 `base_q + 依赖上下文 + suffix`）的 SHA-256 + 真正进入有效输入的依赖输出摘要 + 模型配置（模型指纹、生成预算、`max_tokens`、停止方式、温度）。
+冗余分支检测、跳过集合与单步整图判定共用同一个等价函数 `are_steps_equivalent`（`equiv_key` + 共享策略），不再依赖数据集预填的 `reuse_key`，也不再依赖 suffix 中是否出现 `again` 之类的关键词。L1 命中与写回也使用同一运行时计算指纹；无预标注的数据集同样能自动发现并复用重复步骤。
+
+**P1 自动计算指纹与独立采样区分。** 步骤可选声明共享策略（优先级从高到低）：
+- `independent: true` / `shareable: false` / `execution: "independent"`（或 `sampling: "independent"`）→ 独立生成：不参与等价合并、不跳过、不读写 L1 全答案缓存；
+- `shareable: true` / `execution: "shareable"` → 显式允许共享；
+- 未声明时：若步骤的直接后继是 `vote`（多数票/投票需要独立候选），默认判为独立生成；其余相同计算指纹的重复步骤默认可共享。
+运行时指纹把温度等模型配置纳入键；默认 `CERES_WF_TEMP=0.0`，独立采样实验可设 `CERES_WF_TEMP=0.7` 并用 `CERES_WF_VOTE=1` 做多数票汇总。
+
+**P2 语义候选检索 + 结构化验证（默认关闭，`CERES_REUSE_SEMANTIC=1` 开启）。** 对尚不在同一指纹组、kind 相同且都可共享的 ready 步骤，先用轻量候选打分 `semantic_similarity`（词集合、字符 3-gram、数字与运算符重叠；不依赖额外模型）召回候选，再由 `verify_structured_equivalence` 做严格验证：
+- 简单二元算术任务解析为规范化算式（`+`/`*` 按交换律排序操作数，`-`/`/` 保序），规范结构完全相同才通过；
+- 其它任务只接受去指令壳后规范化文本完全一致的格式差异；
+- 其余（包括措辞不同的一般自然语言、近似但操作数/算子不同的任务）一律拒绝，不凭相似度直接复用完整答案。
+`CERES_REUSE_SEMANTIC_MODE=candidate_only` 仅用于误识别消融实验（跳过验证器），不是默认行为。
+
+---
+
 ## 主要配置项
 
 | 变量 | 默认 | 作用 |
@@ -194,6 +218,11 @@ python viz/server.py
 | `CERES_WF_PLAN_MODE` | `basic` | 工作流规划模式：`basic` 用数据集 DAG；`dynamic` 允许模型重写 DAG |
 | `CERES_LAS_EXIT` | `1` | 结构感知提前退出开关；`0` 关闭 |
 | `CERES_LAS_THETA` | `0.0` | 提前退出阈值 |
+| `CERES_REUSE_SIG` | `1` | 运行时计算指纹驱动的自动冗余检测与 L1 键（`0` 为旧键/显式键兼容路径） |
+| `CERES_REUSE_SEMANTIC` | `0` | P2 语义候选检索 + 结构化验证开关 |
+| `CERES_REUSE_SEMANTIC_MODE` | `verify` | `verify` 执行结构化验证；`candidate_only` 仅供消融 |
+| `CERES_REUSE_SIM_THRESHOLD` | `0.35` | P2 候选召回相似度阈值 |
+| `CERES_WF_TEMP` | `0.0` | 工作流步骤生成温度（计入运行时计算指纹；独立采样实验用） |
 | `CERES_TRANSPORT` | `direct` | 到派发器的通路 |
 
 完整清单见 `env.sh` 与各模块源码。
