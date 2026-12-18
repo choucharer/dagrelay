@@ -72,6 +72,14 @@ from workflow.reuse import (
     group_ready_equivalents as _group_ready_equiv,
 )
 
+from workflow.inflight import (
+    INFLIGHT as _INFLIGHT,
+    ESTIMATOR as _STEP_DUR_EST,
+    estimate_remaining as _inflight_remaining_est,
+    compute_wait_budget as _inflight_wait_budget,
+    decide_wait as _inflight_decide,
+)
+
 from memory.store import *
 
 from decide.gate import *
@@ -597,34 +605,99 @@ def main():
                         pass
                 # plan 步骤只要"一句话的方法"：用 stop 截断。
                 # 实测（R18）：不加 stop 时 LLM 输出完整解题（192 tokens 打满），
-                # 加 stop 后只有 10 tokens（' Convert minutes to hours, multiply...'）。
-                # 端到端：延迟 -15%，注入从有害(-4pp)变无害。
+                # 加 stop 后只有 10 tokens。端到端延迟下降；这里保留原有语义。
                 # AGENT_NAME_PASS (P7/D1)：把 step 的 kind 作为 agent_name 传给 /generate。
-                # 真基线的 PRIORITY_TABLE / PREDICT_TIME_TABLE 都是按 agent_name 索引的，
-                # 不传就无法复现它的调度语义。
                 _agent = str(sp.get("kind") or "solve")
-                if sp.get("kind") == "plan":
-                    txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
-                                                 stop=["\n\n"], agent=_agent,
-                                                 temperature=0.0)
-                    with lock:
-                        _LLM_STAT["calls"] += 1
-                        _LLM_STAT["ctok"] += int((_meta or {}).get("completion_tokens") or 0)
-                    # PLAN_STOP_OBSERVED：记录 stop 是否真的生效
-                    with lock:
-                        _plan_stop_stat["n"] += 1
-                        if (_meta or {}).get("finish_reason") == "stop":
-                            _plan_stop_stat["stopped"] += 1
-                        _tk = (_meta or {}).get("completion_tokens")
-                        if _tk is not None:
-                            _plan_stop_stat["tok_sum"] += int(_tk)
+                # ---- 在途请求共享 + 关键路径松弛感知的等待/重算（默认关闭，需 CERES_INFLIGHT=1 开启）----
+                _inf_on = (os.environ.get("CERES_INFLIGHT", "0") == "1" and _sig_on
+                           and bool(_info.get("shareable")) and bool(_info.get("sig")))
+                _inf_policy = str(os.environ.get("CERES_INFLIGHT_POLICY", "slack")).lower()
+                _inf_key = ("inf:" + _info["sig"]) if _inf_on else None
+                _inf_est = _STEP_DUR_EST.estimate(_kind) if _inf_on else 0.0
+                _inf_role, _inf_entry, _inf_shared, _inf_wait_ms = None, None, False, 0.0
+                if _inf_on:
+                    _tag = str(r.get("tid") or r.get("qid") or "")
+                    _inf_role, _inf_entry = _INFLIGHT.try_lead(_inf_key, _inf_est, _kind, _tag)
+                    if _inf_role == "follower":
+                        _elapsed = max(0.0, time.monotonic() - _inf_entry.started_at)
+                        _rem_est = _inflight_remaining_est(_inf_entry.est_dur, _elapsed)
+                        try:
+                            _inf_est_map = {_x: _STEP_DUR_EST.estimate(str(steps[_x].get("kind") or "")) for _x in steps}
+                            _wait_budget, _slack, _through, _other = _inflight_wait_budget(
+                                steps, set(done), sid, lambda _x: _inf_est_map.get(_x, _inf_est))
+                        except Exception:
+                            _wait_budget, _slack = _inf_est, 0.0
+                        if _inf_policy == "always_wait":
+                            _do_wait, _why = True, "always_wait"
+                            _wait_budget = max(_wait_budget, float(os.environ.get("CERES_INFLIGHT_MAX_WAIT", "30")))
+                        else:
+                            _do_wait, _why, _ = _inflight_decide(_rem_est, _inf_est, _slack)
+                        if _do_wait:
+                            _ro_inc("inflight_joined")
+                            _tw0 = time.monotonic()
+                            _got = _INFLIGHT.wait(_inf_entry, _wait_budget)
+                            _inf_wait_ms = (time.monotonic() - _tw0) * 1000.0
+                            _ro_inc("inflight_wait_ms", int(_inf_wait_ms))
+                            if _got and _inf_entry.state == "done" and _inf_entry.text is not None:
+                                _inf_shared = True
+                                _ro_inc("inflight_shared")
+                                _ro_inc("inflight_avoided_calls")
+                                if _why == "slack_absorbs":
+                                    _ro_inc("inflight_shared_by_slack")
+                            else:
+                                _ro_inc("inflight_wait_timeout" if not _got else "inflight_leader_failed")
+                                _ro_inc("inflight_recompute_fallback")
+                                _inf_role = "recompute"
+                        else:
+                            _ro_inc("inflight_recompute_decision")
+                            _ro_inc("inflight_recompute_" + _why)
+                            _inf_role = "recompute"
+                    else:
+                        _ro_inc("inflight_leader")
+                if _inf_shared:
+                    txt = _inf_entry.text
+                    _dt = _inf_wait_ms / 1000.0
+                    _meta = {"shared_inflight": True, "inflight_leader": _inf_entry.leader_tag}
                 else:
-                    txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
-                                                 agent=_agent, temperature=_temp)
-                    with lock:
-                        _LLM_STAT["calls"] += 1
-                        _LLM_STAT["ctok"] += int((_meta or {}).get("completion_tokens") or 0)
-                _lts_note_service(_dt)     # P6：记录实测耗时，供 LTS 估值
+                    _t_call0 = time.monotonic()
+                    try:
+                        if sp.get("kind") == "plan":
+                            txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
+                                                         stop=["\n\n"], agent=_agent,
+                                                         temperature=0.0)
+                            with lock:
+                                _LLM_STAT["calls"] += 1
+                                _LLM_STAT["ctok"] += int((_meta or {}).get("completion_tokens") or 0)
+                            # PLAN_STOP_OBSERVED：记录 stop 是否真的生效
+                            with lock:
+                                _plan_stop_stat["n"] += 1
+                                if (_meta or {}).get("finish_reason") == "stop":
+                                    _plan_stop_stat["stopped"] += 1
+                                _tk = (_meta or {}).get("completion_tokens")
+                                if _tk is not None:
+                                    _plan_stop_stat["tok_sum"] += int(_tk)
+                        else:
+                            txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
+                                                         agent=_agent, temperature=_temp)
+                            with lock:
+                                _LLM_STAT["calls"] += 1
+                                _LLM_STAT["ctok"] += int((_meta or {}).get("completion_tokens") or 0)
+                    except BaseException:
+                        if _inf_role == "leader" and _inf_entry is not None:
+                            _INFLIGHT.complete(_inf_key, _inf_entry, None, ok=False)
+                            _ro_inc("inflight_leader_error")
+                        raise
+                    else:
+                        _wall = time.monotonic() - _t_call0
+                        _obs_dt = max(float(_dt or 0.0), _wall)
+                        _STEP_DUR_EST.observe(_kind, _obs_dt)
+                        if _inf_role == "leader" and _inf_entry is not None:
+                            _ok_txt = bool(str(txt or "").strip())
+                            _INFLIGHT.complete(_inf_key, _inf_entry, txt, ok=_ok_txt)
+                            _ro_inc("inflight_leader_done")
+                    _lts_note_service(_dt)     # P6：记录实测耗时，供 LTS 估值
+                with lock:
+                    _meta_by_sid[sid] = _meta or {}
                 with lock:
                     _meta_by_sid[sid] = _meta or {}
                 if _viz is not None and _viz.enabled():

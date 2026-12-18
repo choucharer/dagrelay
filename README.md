@@ -19,6 +19,7 @@ DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依�
 ├── workflow/               DAG 执行
 │   ├── engine.py           工作流执行器：调度步骤、运行时复用判定、查 L1、调模型、写缓存
 │   ├── reuse.py            运行时计算指纹、共享策略、语义候选检索与结构化验证
+│   ├── inflight.py         在途请求表、步骤耗时估计、关键路径松弛与等待/重算决策
 │   ├── structure.py        依赖图与关键路径
 │   └── answers.py          答案解析与判分
 │
@@ -56,6 +57,7 @@ DAGRelay 面向共享大模型的智能体工作流。工作流执行器按依�
 |---|---|---|
 | `workflow.engine` | 工作流执行器：读 DAG、调度就绪步骤、运行时复用判定、查缓存、调模型、汇总结果 | `main()`（命令行入口）；`run_workflow()` |
 | `workflow.reuse` | 运行时计算指纹、共享/独立采样策略、语义候选检索（P2）与结构化验证（P2） | `compute_signature()`、`classify_execution()`、`group_ready_equivalents()` |
+| `workflow.inflight` | 在途请求共享（single-flight）、步骤耗时 EMA、关键路径松弛与等待/重算决策 | `InFlightTable`、`StepDurationEstimator`、`compute_wait_budget()`、`decide_wait()` |
 | `workflow.answers` | 从模型输出抽答案；GSM8K / MBPP 判分 | `extract_answer()`、`correct()` |
 | `dispatch.preble_balancer` | L2 前缀感知派发器：前缀匹配 → 基于 Preble 的实例选择 → 负载感知改派 | `POST /generate`、`GET /stats`、`GET /ledger`、`GET /health` |
 | `decide.gate` | 提前退出控制器：判断当前步骤输出是否可通过门控、是否可提前交付 | `_passes_early_exit_gate()` |
@@ -205,6 +207,22 @@ python viz/server.py
 
 ---
 
+## 在途请求共享与关键路径松弛感知（默认关闭，`CERES_INFLIGHT=1` 开启）
+
+L1 只复用已完成结果。并发到达、计算指纹相同的可共享步骤可进一步共享在途调用：
+
+- **在途表**：`workflow/inflight.py::InFlightTable` 按运行时计算指纹索引，进程内线程安全。第一个登记并真正调用模型的步骤是 leader；之后同指纹、可共享的并发步骤是 follower。显式 `independent` 步骤既不注册也不加入。
+- **等待/重算决策**：每个步骤维护按 `kind` 的在线耗时 EMA（首轮用默认值，可环境变量覆盖）。
+  对 follower：`W = estimate_remaining(leader)`（未超期按 `est_dur - elapsed`；已超期按 `elapsed` 保守估计），`R = 本步骤重算预期耗时`。
+  由 DAG 计算关键路径松弛：`slack = max(0, M - (R + D))`，其中 `D` 是本步骤下游关键路径，`M` 是其余未完成且不依赖本步骤的分支最长路径。等待预算 `B = R + slack`：
+  - `W <= R`：等待更快或持平，等待并共享；
+  - `R < W <= B`：等待会多花时间，但被其他并行分支的松弛吸收，不影响预测的工作流完成时间；等待并共享以省一次调用；
+  - `W > B`：立即重算，不拖长关键路径。
+- **超时与失败回退**：follower 等待有硬超时 `B`；leader 抛错、返回空文本时唤醒等待者并回退为自行重算，不会无限等待或返回坏结果。leader 发起调用后不等待其他条目，等待图无环。
+- **可观测与消融**：结果行 `reuse` 计数包含 `inflight_leader`、`inflight_joined`、`inflight_shared`、`inflight_avoided_calls`、`inflight_shared_by_slack`、`inflight_recompute_decision`、`inflight_wait_timeout`、`inflight_recompute_fallback`、`inflight_wait_ms` 等。`CERES_INFLIGHT_POLICY=always_wait` 用于“盲目等待”消融对照，`slack` 为默认决策策略。默认 `CERES_INFLIGHT=0`，不改变既有行为。
+
+---
+
 ## 主要配置项
 
 | 变量 | 默认 | 作用 |
@@ -219,6 +237,11 @@ python viz/server.py
 | `CERES_LAS_EXIT` | `1` | 结构感知提前退出开关；`0` 关闭 |
 | `CERES_LAS_THETA` | `0.0` | 提前退出阈值 |
 | `CERES_REUSE_SIG` | `1` | 运行时计算指纹驱动的自动冗余检测与 L1 键（`0` 为旧键/显式键兼容路径） |
+| `CERES_INFLIGHT` | `0` | 在途请求共享开关（`1` 开启；默认关闭以保留原行为） |
+| `CERES_INFLIGHT_POLICY` | `slack` | 等待/重算策略：`slack` 关键路径松弛感知；`always_wait` 仅供消融 |
+| `CERES_INFLIGHT_EST_<KIND>` | — | 覆盖某类步骤的耗时估计（如 `CERES_INFLIGHT_EST_SOLVE=0.75`）；未设置时由在线 EMA/默认值给出 |
+| `CERES_INFLIGHT_EMA_ALPHA` | `0.3` | 步骤耗时 EMA 的更新系数 |
+| `CERES_INFLIGHT_MAX_WAIT` | `30` | `always_wait` 消融模式的最长等待秒数 |
 | `CERES_REUSE_SEMANTIC` | `0` | P2 语义候选检索 + 结构化验证开关 |
 | `CERES_REUSE_SEMANTIC_MODE` | `verify` | `verify` 执行结构化验证；`candidate_only` 仅供消融 |
 | `CERES_REUSE_SIM_THRESHOLD` | `0.35` | P2 候选召回相似度阈值 |
