@@ -85,8 +85,47 @@ class InFlightTable(object):
 INFLIGHT = InFlightTable()
 
 
+class ActiveCallTracker(object):
+    """进程内当前真实模型调用并发数（所有 kind 合计），用于负载感知耗时估计。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._n = 0
+
+    def enter(self):
+        with self._lock:
+            self._n += 1
+            return self._n
+
+    def leave(self):
+        with self._lock:
+            if self._n > 0:
+                self._n -= 1
+            return self._n
+
+    def count(self):
+        with self._lock:
+            return self._n
+
+
+ACTIVE = ActiveCallTracker()
+# 当前活跃工作流请求数（含等待在途共享的请求；由执行器在请求入口/出口维护）
+REQUESTS = ActiveCallTracker()
+
+
 class StepDurationEstimator(object):
-    """按步骤 kind 的在线服务时间估计（EMA）；支持环境变量覆盖便于受控实验。"""
+    """按步骤 kind 的负载感知在线服务时间估计。
+
+    把观测时长按发起调用时的并发度归一化，得到“低负载基准耗时”EMA，
+    再用当前并发度放大，得到当前批处理/排队条件下的预计服务时长：
+        R_est(kind, active) = base_ema(kind) * F(active)
+        F(A) = 1 + beta * max(0, A - 1) / cap
+    active 为本进程当前在飞模型调用数（含将发起的本次调用）；cap 默认 32
+    （4 引擎 × max-num-seqs 8）。高并发下重算也要排队/在更大批里跑，
+    预计重算耗时随之上升，从而调整等待预算；低负载时退回单请求估计。
+    环境变量 CERES_INFLIGHT_EST_<KIND> 可覆盖基准耗时（仍受负载因子作用）；
+    CERES_INFLIGHT_LOAD_BETA / CERES_INFLIGHT_BATCH_CAP 可调负载模型。
+    """
 
     def __init__(self, alpha=0.3):
         self._lock = threading.Lock()
@@ -96,8 +135,25 @@ class StepDurationEstimator(object):
             self.alpha = float(os.environ.get("CERES_INFLIGHT_EMA_ALPHA", alpha))
         except (TypeError, ValueError):
             self.alpha = float(alpha)
+        try:
+            self.beta = float(os.environ.get("CERES_INFLIGHT_LOAD_BETA", "2.0"))
+        except (TypeError, ValueError):
+            self.beta = 2.0
+        try:
+            self.cap = max(1.0, float(os.environ.get("CERES_INFLIGHT_BATCH_CAP", "32")))
+        except (TypeError, ValueError):
+            self.cap = 32.0
 
-    def estimate(self, kind):
+    def load_factor(self, active):
+        try:
+            a = float(active or 0.0)
+        except (TypeError, ValueError):
+            a = 0.0
+        if self.beta <= 0.0:
+            return 1.0
+        return 1.0 + self.beta * max(0.0, a - 1.0) / self.cap
+
+    def base(self, kind):
         k = str(kind or "solve")
         env = os.environ.get("CERES_INFLIGHT_EST_" + k.upper())
         if env:
@@ -111,7 +167,16 @@ class StepDurationEstimator(object):
             return v
         return float(_DEFAULT_DUR.get(k, 0.5))
 
-    def observe(self, kind, dt):
+    def estimate(self, kind, active=None):
+        """当前并发 active 下的预计服务时长；active=None 时按单请求估计。"""
+        if active is None:
+            try:
+                active = ACTIVE.count()
+            except Exception:
+                active = 0
+        return max(1e-6, self.base(kind) * self.load_factor(active))
+
+    def observe(self, kind, dt, active=None):
         try:
             dt = float(dt)
         except (TypeError, ValueError):
@@ -119,14 +184,21 @@ class StepDurationEstimator(object):
         if not (dt > 0.0):
             return
         k = str(kind or "solve")
+        if active is None:
+            try:
+                active = ACTIVE.count()
+            except Exception:
+                active = 1
+        sample = dt / max(1e-9, self.load_factor(active))
         with self._lock:
             old = self._ema.get(k)
-            self._ema[k] = dt if old is None else (1.0 - self.alpha) * old + self.alpha * dt
+            self._ema[k] = sample if old is None else (1.0 - self.alpha) * old + self.alpha * sample
             self._n[k] = self._n.get(k, 0) + 1
 
     def snapshot(self):
         with self._lock:
-            return {"ema": {k: round(v, 4) for k, v in self._ema.items()}, "n": dict(self._n)}
+            return {"base_ema": {k: round(v, 4) for k, v in self._ema.items()}, "n": dict(self._n),
+                    "beta": self.beta, "cap": self.cap}
 
 
 ESTIMATOR = StepDurationEstimator()
@@ -216,6 +288,7 @@ def reset_estimator_for_tests():
 
 
 __all__ = [
-    "InFlightTable", "INFLIGHT", "StepDurationEstimator", "ESTIMATOR",
+    "InFlightTable", "INFLIGHT", "ActiveCallTracker", "ACTIVE", "REQUESTS",
+    "StepDurationEstimator", "ESTIMATOR",
     "estimate_remaining", "compute_wait_budget", "decide_wait",
 ]

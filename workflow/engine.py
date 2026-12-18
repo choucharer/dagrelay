@@ -74,6 +74,8 @@ from workflow.reuse import (
 
 from workflow.inflight import (
     INFLIGHT as _INFLIGHT,
+    ACTIVE as _ACTIVE_CALLS,
+    REQUESTS as _ACTIVE_REQUESTS,
     ESTIMATOR as _STEP_DUR_EST,
     estimate_remaining as _inflight_remaining_est,
     compute_wait_budget as _inflight_wait_budget,
@@ -613,7 +615,10 @@ def main():
                            and bool(_info.get("shareable")) and bool(_info.get("sig")))
                 _inf_policy = str(os.environ.get("CERES_INFLIGHT_POLICY", "slack")).lower()
                 _inf_key = ("inf:" + _info["sig"]) if _inf_on else None
-                _inf_est = _STEP_DUR_EST.estimate(_kind) if _inf_on else 0.0
+                # 当前并发需求：真实模型调用数（含本次若重算/领头将占用的槽位）与活跃工作流请求数取大；
+                # 等待共享的 follower 不占模型槽位但若重算会加入批处理/排队，故需求侧也要计入。
+                _active_now = max(_ACTIVE_CALLS.count() + 1, _ACTIVE_REQUESTS.count())
+                _inf_est = _STEP_DUR_EST.estimate(_kind, _active_now) if _inf_on else 0.0
                 _inf_role, _inf_entry, _inf_shared, _inf_wait_ms = None, None, False, 0.0
                 if _inf_on:
                     _tag = str(r.get("tid") or r.get("qid") or "")
@@ -622,7 +627,7 @@ def main():
                         _elapsed = max(0.0, time.monotonic() - _inf_entry.started_at)
                         _rem_est = _inflight_remaining_est(_inf_entry.est_dur, _elapsed)
                         try:
-                            _inf_est_map = {_x: _STEP_DUR_EST.estimate(str(steps[_x].get("kind") or "")) for _x in steps}
+                            _inf_est_map = {_x: _STEP_DUR_EST.estimate(str(steps[_x].get("kind") or ""), _active_now) for _x in steps}
                             _wait_budget, _slack, _through, _other = _inflight_wait_budget(
                                 steps, set(done), sid, lambda _x: _inf_est_map.get(_x, _inf_est))
                         except Exception:
@@ -660,6 +665,7 @@ def main():
                     _meta = {"shared_inflight": True, "inflight_leader": _inf_entry.leader_tag}
                 else:
                     _t_call0 = time.monotonic()
+                    _active_start = _ACTIVE_CALLS.enter()
                     try:
                         if sp.get("kind") == "plan":
                             txt, _dt, _meta = ask_direct(a.balancer, prompt, _bud,
@@ -683,6 +689,7 @@ def main():
                                 _LLM_STAT["calls"] += 1
                                 _LLM_STAT["ctok"] += int((_meta or {}).get("completion_tokens") or 0)
                     except BaseException:
+                        _ACTIVE_CALLS.leave()
                         if _inf_role == "leader" and _inf_entry is not None:
                             _INFLIGHT.complete(_inf_key, _inf_entry, None, ok=False)
                             _ro_inc("inflight_leader_error")
@@ -690,14 +697,14 @@ def main():
                     else:
                         _wall = time.monotonic() - _t_call0
                         _obs_dt = max(float(_dt or 0.0), _wall)
-                        _STEP_DUR_EST.observe(_kind, _obs_dt)
+                        _active_obs = max(_active_start, _ACTIVE_REQUESTS.count())
+                        _STEP_DUR_EST.observe(_kind, _obs_dt, active=_active_obs)
                         if _inf_role == "leader" and _inf_entry is not None:
                             _ok_txt = bool(str(txt or "").strip())
                             _INFLIGHT.complete(_inf_key, _inf_entry, txt, ok=_ok_txt)
                             _ro_inc("inflight_leader_done")
+                        _ACTIVE_CALLS.leave()
                     _lts_note_service(_dt)     # P6：记录实测耗时，供 LTS 估值
-                with lock:
-                    _meta_by_sid[sid] = _meta or {}
                 with lock:
                     _meta_by_sid[sid] = _meta or {}
                 if _viz is not None and _viz.enabled():
@@ -1113,6 +1120,7 @@ def main():
             r["_plan_at"] = r["_submit_at"]
             r["_rid"] = "%s-%04d" % (_RUN_ID, len(results))
         r["_worker_start"] = time.time()
+        _ACTIVE_REQUESTS.enter()
         try:
             run_one(r)
         except Exception as e:                     # 单条失败不拖垮整轮
@@ -1131,6 +1139,8 @@ def main():
                                 "err_kind": _ek,
                                 "duration": None, "calls": 0, "ctok": 0,
                                 "error": "%s: %s" % (type(e).__name__, e)})
+        finally:
+            _ACTIVE_REQUESTS.leave()
 
     if a.rate <= 0:
         # 闭环压测：K 个 worker 各自循环取题，稳定 K 在飞

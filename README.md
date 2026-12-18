@@ -212,8 +212,9 @@ python viz/server.py
 L1 只复用已完成结果。并发到达、计算指纹相同的可共享步骤可进一步共享在途调用：
 
 - **在途表**：`workflow/inflight.py::InFlightTable` 按运行时计算指纹索引，进程内线程安全。第一个登记并真正调用模型的步骤是 leader；之后同指纹、可共享的并发步骤是 follower。显式 `independent` 步骤既不注册也不加入。
-- **等待/重算决策**：每个步骤维护按 `kind` 的在线耗时 EMA（首轮用默认值，可环境变量覆盖）。
-  对 follower：`W = estimate_remaining(leader)`（未超期按 `est_dur - elapsed`；已超期按 `elapsed` 保守估计），`R = 本步骤重算预期耗时`。
+- **负载感知耗时估计**：`ActiveCallTracker`/`REQUESTS` 分别维护本进程当前真实模型调用数与活跃工作流请求数；并发需求 `A = max(在飞模型调用数含本次, 活跃请求数)`。每个 `kind` 维护归一化基准耗时 EMA `base_ema`，预计服务时间 `R_est(kind, A) = base_ema(kind) × F(A)`，`F(A) = 1 + β·max(0, A−1)/cap`（默认 `β=2.0`、`cap=32`=4 引擎 × max-num-seqs 8）。每次实际调用的观测 `dt` 以发起时并发因子归一化后再更新 `base_ema`（`base_sample = dt / F(A_obs)`）；因此高并发时预计重算耗时随批处理/排队增大，低负载时退回单请求估计。支持 `CERES_INFLIGHT_LOAD_BETA`、`CERES_INFLIGHT_BATCH_CAP`、`CERES_INFLIGHT_EMA_ALPHA`、`CERES_INFLIGHT_EST_<KIND>` 调整/覆盖基准。
+- **等待/重算决策**：
+  对 follower：`W = estimate_remaining(leader)`（未超期按 `est_dur - elapsed`；已超期按 `elapsed` 保守估计），`R = R_est(kind, A)` 为当前并发条件下本步骤重算预期耗时。
   由 DAG 计算关键路径松弛：`slack = max(0, M - (R + D))`，其中 `D` 是本步骤下游关键路径，`M` 是其余未完成且不依赖本步骤的分支最长路径。等待预算 `B = R + slack`：
   - `W <= R`：等待更快或持平，等待并共享；
   - `R < W <= B`：等待会多花时间，但被其他并行分支的松弛吸收，不影响预测的工作流完成时间；等待并共享以省一次调用；
@@ -240,7 +241,9 @@ L1 只复用已完成结果。并发到达、计算指纹相同的可共享步�
 | `CERES_INFLIGHT` | `0` | 在途请求共享开关（`1` 开启；默认关闭以保留原行为） |
 | `CERES_INFLIGHT_POLICY` | `slack` | 等待/重算策略：`slack` 关键路径松弛感知；`always_wait` 仅供消融 |
 | `CERES_INFLIGHT_EST_<KIND>` | — | 覆盖某类步骤的耗时估计（如 `CERES_INFLIGHT_EST_SOLVE=0.75`）；未设置时由在线 EMA/默认值给出 |
-| `CERES_INFLIGHT_EMA_ALPHA` | `0.3` | 步骤耗时 EMA 的更新系数 |
+| `CERES_INFLIGHT_EMA_ALPHA` | `0.3` | 步骤耗时 EMA 的更新系数（对归一化后的基准耗时更新） |
+| `CERES_INFLIGHT_LOAD_BETA` | `2.0` | 并发负载因子斜率：`F(A)=1+β·max(0,A−1)/cap` |
+| `CERES_INFLIGHT_BATCH_CAP` | `32` | 批处理容量上限（默认 4 引擎 × max-num-seqs 8） |
 | `CERES_INFLIGHT_MAX_WAIT` | `30` | `always_wait` 消融模式的最长等待秒数 |
 | `CERES_REUSE_SEMANTIC` | `0` | P2 语义候选检索 + 结构化验证开关 |
 | `CERES_REUSE_SEMANTIC_MODE` | `verify` | `verify` 执行结构化验证；`candidate_only` 仅供消融 |
